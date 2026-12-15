@@ -15,6 +15,12 @@ export interface ProceduralTextures {
   sunHalo: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   benzieCrest: THREE.CanvasTexture;
+  grass: THREE.CanvasTexture;
+  roofTiles: THREE.CanvasTexture;
+  parkPath: THREE.CanvasTexture;
+  cobblestone: THREE.CanvasTexture;
+  manholeCover: THREE.CanvasTexture;
+  trafficSigns: THREE.CanvasTexture;
   anisotropy: number;
 }
 
@@ -325,6 +331,183 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const contactShadow = new THREE.CanvasTexture(csCanvas);
   contactShadow.colorSpace = THREE.SRGBColorSpace;
 
+  // 12. Organic Green Grass with Stippled Lawn Blades & Wildflower Flecks
+  const [grCanvas, grCtx] = makeCanvas(256, 256);
+  grCtx.fillStyle = '#264e22';
+  grCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 5000; i++) {
+    const gx = Math.random() * 256;
+    const gy = Math.random() * 256;
+    const gShade = 40 + Math.floor(Math.random() * 45);
+    grCtx.fillStyle = `rgb(${Math.floor(gShade * 0.7)},${gShade + 25},${Math.floor(gShade * 0.5)})`;
+    grCtx.fillRect(gx, gy, 2, 3);
+  }
+  // Subtle clover and buttercup specks
+  for (let i = 0; i < 90; i++) {
+    const fx = Math.random() * 256;
+    const fy = Math.random() * 256;
+    grCtx.fillStyle = Math.random() > 0.4 ? '#fef08a' : '#f8fafc';
+    grCtx.beginPath();
+    grCtx.arc(fx, fy, 1.6, 0, Math.PI * 2);
+    grCtx.fill();
+  }
+  const grass = finalizeTexture(grCanvas, aniso, 24, 24, true);
+
+  // 13. Overlapping Terracotta / Dark Slate Roof Shingle Tiles
+  const [rfCanvas, rfCtx] = makeCanvas(256, 256);
+  rfCtx.fillStyle = '#374151';
+  rfCtx.fillRect(0, 0, 256, 256);
+  const tileH = 24;
+  const tileW = 32;
+  for (let y = 0; y < 256; y += tileH) {
+    const rowOffset = (y / tileH) % 2 === 0 ? 0 : tileW / 2;
+    for (let x = -tileW; x < 256 + tileW; x += tileW) {
+      const shade = 52 + Math.floor(Math.random() * 24);
+      rfCtx.fillStyle = `rgb(${shade + 8},${shade},${shade - 4})`;
+      rfCtx.fillRect(x + rowOffset + 1, y + 2, tileW - 2, tileH - 4);
+      // Bottom bevel shadow
+      rfCtx.fillStyle = 'rgba(0,0,0,0.36)';
+      rfCtx.fillRect(x + rowOffset, y + tileH - 3, tileW, 3);
+      // Top highlight
+      rfCtx.fillStyle = 'rgba(255,255,255,0.12)';
+      rfCtx.fillRect(x + rowOffset + 1, y + 2, tileW - 2, 2);
+    }
+  }
+  const roofTiles = finalizeTexture(rfCanvas, aniso, 6, 6, true);
+
+  // 14. Fine Golden-Buff Park Walkway Gravel & Cobblestone Path
+  const [ppCanvas, ppCtx] = makeCanvas(256, 256);
+  ppCtx.fillStyle = '#c7bca7';
+  ppCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 4000; i++) {
+    const px = Math.random() * 256;
+    const py = Math.random() * 256;
+    const pShade = 175 + Math.floor(Math.random() * 40);
+    ppCtx.fillStyle = `rgb(${pShade + 5},${pShade},${pShade - 12})`;
+    ppCtx.fillRect(px, py, 2, 2);
+  }
+  // Soft flagstone stepping stones
+  ppCtx.strokeStyle = 'rgba(87, 83, 78, 0.45)';
+  ppCtx.lineWidth = 2;
+  for (let y = 8; y < 256; y += 48) {
+    for (let x = 8; x < 256; x += 48) {
+      const stoneShade = 145 + Math.floor(Math.random() * 20);
+      ppCtx.fillStyle = `rgb(${stoneShade},${stoneShade - 3},${stoneShade - 8})`;
+      ppCtx.beginPath();
+      ppCtx.roundRect(x + (y % 32), y + 4, 38, 36, 8);
+      ppCtx.fill();
+      ppCtx.stroke();
+    }
+  }
+  const parkPath = finalizeTexture(ppCanvas, aniso, 12, 12, true);
+
+  // 15. Historic Old Town Square Cobblestone
+  const [cbCanvas, cbCtx] = makeCanvas(256, 256);
+  cbCtx.fillStyle = '#292524';
+  cbCtx.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 32) {
+    const shift = (y / 32) % 2 === 0 ? 0 : 16;
+    for (let x = -16; x < 256; x += 32) {
+      const v = 88 + Math.floor(Math.random() * 28);
+      cbCtx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+      cbCtx.beginPath();
+      cbCtx.roundRect(x + shift + 2, y + 2, 28, 28, 5);
+      cbCtx.fill();
+      cbCtx.fillStyle = 'rgba(255,255,255,0.08)';
+      cbCtx.fillRect(x + shift + 4, y + 4, 24, 6);
+    }
+  }
+  const cobblestone = finalizeTexture(cbCanvas, aniso, 16, 16, true);
+
+  // 16. Cast-Iron City Sewer Manhole Cover
+  const [mhCanvas, mhCtx] = makeCanvas(256, 256);
+  mhCtx.clearRect(0, 0, 256, 256);
+  // Outer asphalt ring
+  mhCtx.fillStyle = '#27272a';
+  mhCtx.beginPath();
+  mhCtx.arc(128, 128, 124, 0, Math.PI * 2);
+  mhCtx.fill();
+  // Cast iron disc
+  mhCtx.fillStyle = '#18181b';
+  mhCtx.beginPath();
+  mhCtx.arc(128, 128, 114, 0, Math.PI * 2);
+  mhCtx.fill();
+  mhCtx.strokeStyle = '#52525b';
+  mhCtx.lineWidth = 4;
+  mhCtx.beginPath();
+  mhCtx.arc(128, 128, 98, 0, Math.PI * 2);
+  mhCtx.stroke();
+  mhCtx.beginPath();
+  mhCtx.arc(128, 128, 64, 0, Math.PI * 2);
+  mhCtx.stroke();
+  // Grip notches
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
+    const x1 = 128 + Math.cos(a) * 70;
+    const y1 = 128 + Math.sin(a) * 70;
+    const x2 = 128 + Math.cos(a) * 94;
+    const y2 = 128 + Math.sin(a) * 94;
+    mhCtx.beginPath();
+    mhCtx.moveTo(x1, y1);
+    mhCtx.lineTo(x2, y2);
+    mhCtx.stroke();
+  }
+  mhCtx.fillStyle = '#71717a';
+  mhCtx.font = 'bold 15px "Chakra Petch", sans-serif';
+  mhCtx.textAlign = 'center';
+  mhCtx.textBaseline = 'middle';
+  mhCtx.fillText('STADTWERKE', 128, 128);
+  const manholeCover = new THREE.CanvasTexture(mhCanvas);
+  manholeCover.colorSpace = THREE.SRGBColorSpace;
+  manholeCover.anisotropy = aniso;
+
+  // 17. High-Fidelity Traffic Signs Atlas (Stop, 50 Speed, Pedestrian Cross, One Way)
+  const [tsCanvas, tsCtx] = makeCanvas(512, 256);
+  tsCtx.fillStyle = '#18181b';
+  tsCtx.fillRect(0, 0, 512, 256);
+
+  // Sign 1: STOP Sign (Top-Left)
+  const drawOctagon = (ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) => {
+    ctx.beginPath();
+    for (let i = 0; i < 8; i++) {
+      const angle = (i * Math.PI) / 4 + Math.PI / 8;
+      const x = cx + r * Math.cos(angle);
+      const y = cy + r * Math.sin(angle);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  };
+  tsCtx.fillStyle = '#dc2626';
+  drawOctagon(tsCtx, 128, 128, 108);
+  tsCtx.fill();
+  tsCtx.strokeStyle = '#ffffff';
+  tsCtx.lineWidth = 6;
+  drawOctagon(tsCtx, 128, 128, 98);
+  tsCtx.stroke();
+  tsCtx.fillStyle = '#ffffff';
+  tsCtx.font = 'bold 56px "Plus Jakarta Sans", sans-serif';
+  tsCtx.textAlign = 'center';
+  tsCtx.textBaseline = 'middle';
+  tsCtx.fillText('STOP', 128, 128);
+
+  // Sign 2: 50 km/h Speed Limit Sign (Top-Right)
+  tsCtx.fillStyle = '#ffffff';
+  tsCtx.beginPath();
+  tsCtx.arc(384, 128, 106, 0, Math.PI * 2);
+  tsCtx.fill();
+  tsCtx.strokeStyle = '#dc2626';
+  tsCtx.lineWidth = 18;
+  tsCtx.stroke();
+  tsCtx.fillStyle = '#18181b';
+  tsCtx.font = 'bold 96px "Plus Jakarta Sans", sans-serif';
+  tsCtx.textAlign = 'center';
+  tsCtx.textBaseline = 'middle';
+  tsCtx.fillText('50', 384, 132);
+
+  const trafficSigns = new THREE.CanvasTexture(tsCanvas);
+  trafficSigns.colorSpace = THREE.SRGBColorSpace;
+  trafficSigns.anisotropy = aniso;
+
   return {
     asphalt,
     crosswalk,
@@ -340,6 +523,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     waterTower,
     sunHalo,
     contactShadow,
+    grass,
+    roofTiles,
+    parkPath,
+    cobblestone,
+    manholeCover,
+    trafficSigns,
     anisotropy: aniso,
   };
 }

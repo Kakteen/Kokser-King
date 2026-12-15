@@ -33,20 +33,30 @@ import {
   DistrictGateRig,
   DriveableVehicleRig,
   PoliceCarRig,
+  TrafficLightRig,
   createAtmTerminal,
   createBuildingGroup,
+  createBusStop,
   createCartelSuvRig,
   createCharacterRig,
+  createCityPark,
   createDistrictGate,
+  createDiverseTrees,
   createDriveableVehicleRig,
+  createFireHydrant,
+  createManhole,
   createMountainRing,
   createNameplateSprite,
   createParkedSedan,
   createPoliceCarRig,
+  createPowerBox,
   createPowerLines,
+  createRoundabout,
   createShippingContainer,
   createStreetBench,
   createStreetLamp,
+  createTrafficLight,
+  createTrafficSign,
   createTrashCan,
   createTreeInstances,
   createUtilityPole,
@@ -453,6 +463,105 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     }
     scene.add(createPowerLines(poleCoords.slice(0, 4)));
     scene.add(createPowerLines(poleCoords.slice(4, 8)));
+
+    // 7b. European Roundabouts at Major Intersections (Kreisverkehre)
+    scene.add(createRoundabout(-46, -46, 6.8, textures, 'fountain')); // Downtown Plaza
+    scene.add(createRoundabout(46, -46, 6.8, textures, 'obelisk'));   // Financial Hub
+    scene.add(createRoundabout(-190, -46, 6.8, textures, 'garden'));  // Vorstadt Green
+    scene.add(createRoundabout(190, 46, 6.8, textures, 'fountain'));   // Benzie Plaza
+
+    // 7c. Lush Organic City Park in Vorstadt (Natural Pond, Walkways, Benches & Shrubbery)
+    scene.add(createCityPark(-190, -104, 44, 44, textures, waterMat));
+
+    // 7d. Dynamic Traffic Lights with Overhead Gantries at Main Crossings
+    const trafficLights: TrafficLightRig[] = [
+      createTrafficLight(-46, -40, 0),
+      createTrafficLight(-46, -52, Math.PI),
+      createTrafficLight(-52, -46, Math.PI / 2),
+      createTrafficLight(-40, -46, -Math.PI / 2),
+      createTrafficLight(46, -40, 0),
+      createTrafficLight(46, -52, Math.PI),
+      createTrafficLight(0, -40, 0),
+      createTrafficLight(0, 40, Math.PI),
+    ];
+    for (const tl of trafficLights) {
+      scene.add(tl.group);
+    }
+    let trafficLightTimer = 0;
+
+    // 7e. Modern Glass Bus Stops along Avenues
+    scene.add(createBusStop(-32, -40.6, 0));
+    scene.add(createBusStop(-170, -40.6, 0));
+    scene.add(createBusStop(-170, 51.4, Math.PI));
+    scene.add(createBusStop(32, -40.6, 0));
+    scene.add(createBusStop(-32, 51.4, Math.PI));
+    scene.add(createBusStop(170, -40.6, 0));
+
+    // 7f. Cast-Iron Municipal Fire Hydrants
+    scene.add(createFireHydrant(-28, -41.2));
+    scene.add(createFireHydrant(-74, -41.2));
+    scene.add(createFireHydrant(-112, -41.2));
+    scene.add(createFireHydrant(28, -41.2));
+    scene.add(createFireHydrant(74, -41.2));
+    scene.add(createFireHydrant(-28, 50.8));
+    scene.add(createFireHydrant(162, -41.2));
+    scene.add(createFireHydrant(212, 50.8));
+
+    // 7g. Street Electrical Utility Cabinets (Power Boxes)
+    scene.add(createPowerBox(-18, -41.4, 0));
+    scene.add(createPowerBox(-82, -41.4, 0));
+    scene.add(createPowerBox(18, -41.4, 0));
+    scene.add(createPowerBox(-18, 51.2, Math.PI));
+    scene.add(createPowerBox(164, 51.2, Math.PI));
+
+    // 7h. Official Traffic Signs (STOP & 50 km/h Speed Limit)
+    scene.add(createTrafficSign(-42, -40.5, 0, 'stop', textures));
+    scene.add(createTrafficSign(-50, -51.5, Math.PI, 'stop', textures));
+    scene.add(createTrafficSign(42, -40.5, 0, 'stop', textures));
+    scene.add(createTrafficSign(-20, -41.2, 0, 'speed50', textures));
+    scene.add(createTrafficSign(20, -41.2, 0, 'speed50', textures));
+    scene.add(createTrafficSign(150, -41.2, 0, 'speed50', textures));
+    scene.add(createTrafficSign(-150, -41.2, 0, 'speed50', textures));
+
+    // 7i. Cast-Iron City Sewer Manhole Covers embedded in Asphalt
+    scene.add(createManhole(-46, -42, textures));
+    scene.add(createManhole(-46, -50, textures));
+    scene.add(createManhole(46, -42, textures));
+    scene.add(createManhole(-96, -46, textures));
+    scene.add(createManhole(0, -46, textures));
+    scene.add(createManhole(-140, -46, textures));
+    scene.add(createManhole(-190, -46, textures));
+    scene.add(createManhole(190, 46, textures));
+
+    // 7j. Diverse Organic Trees (Broadleaf Oaks, White Birches, Mediterranean Palms)
+    scene.add(
+      createDiverseTrees([
+        // Downtown & Vorstadt Avenues (Oaks & Birches)
+        { x: -38, z: -38, type: 'oak' },
+        { x: -58, z: -38, type: 'birch' },
+        { x: -78, z: -38, type: 'oak' },
+        { x: -160, z: -38, type: 'oak' },
+        { x: -176, z: -38, type: 'birch' },
+        { x: -220, z: -38, type: 'oak' },
+        { x: -176, z: -94, type: 'birch' },
+        { x: -204, z: -94, type: 'oak' },
+        { x: -176, z: -114, type: 'oak' },
+        { x: -204, z: -114, type: 'birch' },
+        // Luxusviertel Coastal & Villa Palm Trees
+        { x: 154, z: -38, type: 'palm' },
+        { x: 172, z: -38, type: 'palm' },
+        { x: 194, z: -38, type: 'palm' },
+        { x: 218, z: -38, type: 'palm' },
+        { x: 242, z: -38, type: 'palm' },
+        { x: 172, z: -94, type: 'palm' },
+        { x: 218, z: -94, type: 'palm' },
+        // Benzie Plaza & Westside Accents
+        { x: 174, z: 38, type: 'oak' },
+        { x: 206, z: 38, type: 'oak' },
+        { x: -160, z: 38, type: 'birch' },
+        { x: -220, z: 38, type: 'oak' },
+      ])
+    );
 
     // Street Benches & Ribbed Trash Cans along avenues across all districts
     scene.add(createStreetBench(-20, -40.2, 0));
@@ -975,6 +1084,26 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       if (arrestCooldown > 0) arrestCooldown -= dt;
       if (blockedNotifyCooldown > 0) blockedNotifyCooldown -= dt;
       waterUniforms.uTime.value += dt;
+      trafficLightTimer += dt;
+      const cycleTime = trafficLightTimer % 14.0;
+      for (let i = 0; i < trafficLights.length; i++) {
+        const tl = trafficLights[i];
+        const isPrimary = i % 2 === 0;
+        const phase = isPrimary ? cycleTime : (cycleTime + 7.0) % 14.0;
+        if (phase < 5.5) {
+          tl.redLens.emissiveIntensity = 0.0;
+          tl.yellowLens.emissiveIntensity = 0.0;
+          tl.greenLens.emissiveIntensity = 2.4;
+        } else if (phase < 7.0) {
+          tl.redLens.emissiveIntensity = 0.0;
+          tl.yellowLens.emissiveIntensity = 2.2;
+          tl.greenLens.emissiveIntensity = 0.0;
+        } else {
+          tl.redLens.emissiveIntensity = 2.4;
+          tl.yellowLens.emissiveIntensity = 0.0;
+          tl.greenLens.emissiveIntensity = 0.0;
+        }
+      }
 
       // Check pending teleport (e.g. after arrest or fast travel)
       if (teleportTargetRef.current) {
