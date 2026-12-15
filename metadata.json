@@ -1,0 +1,6 @@
+{
+  "name": "Syndicat I — Untergrund-Imperium",
+  "description": "Spielbares 3D-Open-World-Wirtschafts- und Untergrund-Simulator-Spiel mit Bezirken, NPC-Tagesabläufen, Produktion, Geschäften, Polizei und Fahndung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

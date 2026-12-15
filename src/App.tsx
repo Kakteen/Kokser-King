@@ -1,0 +1,2145 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Compass,
+  EyeOff,
+  Globe2,
+  Info,
+  Landmark,
+  ShieldAlert,
+  Smartphone,
+  Star,
+  X,
+} from 'lucide-react';
+import { AuthScreen } from './components/AuthScreen';
+import { CreateWorldModal } from './components/CreateWorldModal';
+import { FriendsDrawer } from './components/FriendsDrawer';
+import { InteractionModal } from './components/InteractionModal';
+import { MainMenuWorlds } from './components/MainMenuWorlds';
+import { Minimap } from './components/Minimap';
+import {
+  LiveInvitePopup,
+  MultiplayerTopBar,
+  PlayerTradeModal,
+  WorldChatBox,
+} from './components/MultiplayerHudOverlays';
+import { SimulatorTablet, TabletTab } from './components/SimulatorTablet';
+import { WorldLobbyModal } from './components/WorldLobbyModal';
+import { GameWorldCanvas } from './game/GameWorldCanvas';
+import { soundEngine } from './game/audio';
+import {
+  CARTEL_NPCS,
+  DISTRICTS,
+  FACTIONS,
+  ITEMS,
+  MISSIONS,
+  NPC_CUSTOMERS,
+  PROPERTIES,
+  RECIPES,
+  UPGRADES,
+  createInitialGameState,
+  getBackpackCapacity,
+  getBackpackCount,
+  getDistrictAt,
+  getRankTitle,
+  xpForLevel,
+} from './game/gameData';
+import {
+  addItemToBackpack,
+  awardXp,
+  clearSaveStorage,
+  computeDealAcceptance,
+  evaluateBenzieStory,
+  evaluateDistrictUnlocks,
+  evaluateMissions,
+  generateDynamicOrder,
+  getMissionProgress,
+  getOwnedPropertyTotalIncome,
+  getUnlockedDistrictCount,
+  loadGameFromStorage,
+  removeItemFromBackpack,
+  saveGameToStorage,
+  shiftDistrictInfluence,
+} from './game/gameLogic';
+import {
+  multiplayerClient,
+  type ChatMessageEntry,
+  type FriendEntry,
+  type FriendRequestEntry,
+  type PlayerWorldState,
+  type RemotePlayerPresence,
+  type SharedWorldState,
+  type TradeOfferPayload,
+  type UserAccount,
+  type WorldInviteEntry,
+  type WorldLobbySnapshot,
+  type WorldSummary,
+} from './game/multiplayerClient';
+import type { WorldVehicleState } from './game/multiplayerTypes';
+import { DistrictId, GameState, InteractionTarget, RuntimeHudSnapshot } from './game/types';
+
+interface ToastMessage {
+  id: number;
+  text: string;
+  tone: 'success' | 'warn' | 'info';
+}
+
+const COMPASS_MARKS: { deg: number; label: string; major: boolean }[] = [
+  { deg: 0, label: 'N', major: true },
+  { deg: 22.5, label: '|', major: false },
+  { deg: 45, label: 'NO', major: true },
+  { deg: 67.5, label: '|', major: false },
+  { deg: 90, label: 'O', major: true },
+  { deg: 112.5, label: '|', major: false },
+  { deg: 135, label: 'SO', major: true },
+  { deg: 157.5, label: '|', major: false },
+  { deg: 180, label: 'S', major: true },
+  { deg: 202.5, label: '|', major: false },
+  { deg: 225, label: 'SW', major: true },
+  { deg: 247.5, label: '|', major: false },
+  { deg: 270, label: 'W', major: true },
+  { deg: 292.5, label: '|', major: false },
+  { deg: 315, label: 'NW', major: true },
+  { deg: 337.5, label: '|', major: false },
+];
+
+function CompassStrip({ yaw }: { yaw: number }) {
+  const rawDeg = ((-yaw * 180) / Math.PI) % 360;
+  const headingDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+
+  return (
+    <div className="pointer-events-none fixed left-1/2 top-3 z-20 flex h-8 w-80 -translate-x-1/2 items-center justify-center overflow-hidden rounded-md bg-gradient-to-r from-transparent via-zinc-950/65 to-transparent">
+      <div className="relative h-full w-full">
+        {COMPASS_MARKS.map((m) => {
+          let diff = m.deg - headingDeg;
+          while (diff > 180) diff -= 360;
+          while (diff < -180) diff += 360;
+          if (Math.abs(diff) > 85) return null;
+          const leftPct = 50 + (diff / 85) * 46;
+          return (
+            <span
+              key={m.deg}
+              style={{ left: `${leftPct}%` }}
+              className={`absolute top-1/2 -translate-x-1/2 -translate-y-1/2 select-none ${
+                m.major
+                  ? Math.abs(diff) < 12
+                    ? 'text-sm font-bold text-white'
+                    : 'text-xs font-semibold text-zinc-300'
+                  : 'text-[10px] text-zinc-500'
+              }`}
+            >
+              {m.label}
+            </span>
+          );
+        })}
+      </div>
+      <div className="absolute bottom-0 left-1/2 h-1 w-0.5 -translate-x-1/2 bg-amber-400" />
+    </div>
+  );
+}
+
+function HotbarItemIcon({ itemId, color }: { itemId: string; color: string }) {
+  if (itemId === 'gruenes_kraut' || itemId === 'samen_gruen') {
+    return (
+      <svg viewBox="0 0 36 36" className="h-8 w-8 drop-shadow">
+        <rect
+          x="9"
+          y="6"
+          width="18"
+          height="24"
+          rx="3"
+          fill="rgba(228,228,231,0.18)"
+          stroke="rgba(255,255,255,0.45)"
+          strokeWidth="1.5"
+        />
+        <path d="M10 11 H26" stroke="rgba(255,255,255,0.5)" strokeWidth="1.5" />
+        <circle cx="15" cy="20" r="4" fill={color} />
+        <circle cx="21" cy="21" r="3.8" fill={color} />
+        <circle cx="18" cy="17" r="3.6" fill="#16a34a" />
+      </svg>
+    );
+  }
+  if (itemId === 'gold_harz' || itemId === 'harz_roh') {
+    return (
+      <svg viewBox="0 0 36 36" className="h-8 w-8 drop-shadow">
+        <rect
+          x="11"
+          y="9"
+          width="14"
+          height="20"
+          rx="2"
+          fill="rgba(255,255,255,0.16)"
+          stroke="rgba(255,255,255,0.5)"
+          strokeWidth="1.5"
+        />
+        <rect x="10" y="6" width="16" height="4" rx="1" fill="#d4d4d8" />
+        <rect x="13" y="15" width="10" height="10" rx="1" fill={color} />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 36 36" className="h-8 w-8 drop-shadow">
+      <polygon
+        points="18,6 28,15 24,29 12,29 8,15"
+        fill={color}
+        stroke="rgba(255,255,255,0.5)"
+        strokeWidth="1.4"
+      />
+    </svg>
+  );
+}
+
+function mergeWorldToGameState(
+  prev: GameState,
+  shared: SharedWorldState,
+  player: PlayerWorldState
+): GameState {
+  return {
+    ...prev,
+    cash: player.cash,
+    bank: player.bank,
+    xp: player.xp,
+    level: player.level,
+    heat: player.heat,
+    wantedStars: player.wantedStars,
+    stamina: player.stamina,
+    backpack: player.backpack,
+    upgrades: player.upgrades,
+    day: shared.day,
+    timeOfDay: shared.timeOfDay,
+    properties: shared.properties,
+    activeBatches: shared.activeBatches,
+    orders: shared.orders,
+    completedMissionIds: shared.completedMissionIds,
+    activeMissionIndex: shared.activeMissionIndex,
+    benzieRep: shared.benzieRep,
+    benzieStoryChapter: shared.benzieStoryChapter,
+    completedStoryChapters: shared.completedStoryChapters,
+    factionRelations: shared.factionRelations,
+    territoryControl: shared.territoryControl,
+    marketMultiplier: shared.marketMultiplier,
+    npcLoyalty: shared.npcLoyalty,
+    npcLastDealTime: shared.npcLastDealTime,
+    stats: shared.stats,
+  };
+}
+
+export default function App() {
+  // Navigation & Account State
+  const [screen, setScreen] = useState<'auth' | 'worlds' | 'playing_solo' | 'playing_multiplayer'>('auth');
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [myWorlds, setMyWorlds] = useState<WorldSummary[]>([]);
+  const [publicWorlds, setPublicWorlds] = useState<WorldSummary[]>([]);
+  const [friends, setFriends] = useState<FriendEntry[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequestEntry[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequestEntry[]>([]);
+  const [worldInvites, setWorldInvites] = useState<WorldInviteEntry[]>([]);
+
+  const [worldModalMode, setWorldModalMode] = useState<'create' | 'edit' | null>(null);
+  const [editingWorld, setEditingWorld] = useState<WorldSummary | undefined>(undefined);
+  const [lobbySnapshot, setLobbySnapshot] = useState<WorldLobbySnapshot | null>(null);
+
+  // Active Multiplayer Session State
+  const [activeWorld, setActiveWorld] = useState<WorldSummary | null>(null);
+  const activeWorldRef = useRef<WorldSummary | null>(null);
+  activeWorldRef.current = activeWorld;
+
+  const [initialPlayerPos, setInitialPlayerPos] = useState<{
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+  }>({ x: -13, y: 0, z: -39.6, yaw: Math.PI / 2 - 0.04 });
+
+  const [remotePlayers, setRemotePlayers] = useState<RemotePlayerPresence[]>([]);
+  const remotePlayersRef = useRef<RemotePlayerPresence[]>([]);
+  const vehiclesRef = useRef<WorldVehicleState[]>([]);
+  const activeVehicleIdRef = useRef<string | null>(null);
+  const [activeVehicleId, setActiveVehicleId] = useState<string | null>(null);
+  const [nearestMultiplayer, setNearestMultiplayer] = useState<{
+    nearestVehicle: WorldVehicleState | null;
+    nearestPlayer: RemotePlayerPresence | null;
+  }>({ nearestVehicle: null, nearestPlayer: null });
+
+  const [chatMessages, setChatMessages] = useState<ChatMessageEntry[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [inGameFriendsOpen, setInGameFriendsOpen] = useState(false);
+  const [tradeTarget, setTradeTarget] = useState<RemotePlayerPresence | null>(null);
+  const [incomingTrade, setIncomingTrade] = useState<TradeOfferPayload | null>(null);
+
+  // Shared GameState (used by both Solo and Server-Synced Multiplayer)
+  const [gameState, setGameState] = useState<GameState>(() => {
+    const loaded = loadGameFromStorage();
+    const initial = loaded ?? createInitialGameState();
+    soundEngine.setEnabled(initial.soundEnabled);
+    return initial;
+  });
+  const gameStateRef = useRef<GameState>(gameState);
+  gameStateRef.current = gameState;
+
+  const sharedWorldRef = useRef<SharedWorldState | null>(null);
+  const myPlayerWorldRef = useRef<PlayerWorldState | null>(null);
+
+  const teleportTargetRef = useRef<{ x: number; z: number } | null>(null);
+  const suspiciousPulseRef = useRef<{ at: number; severity: number; label: string } | null>(null);
+
+  const [hud, setHud] = useState<RuntimeHudSnapshot>({
+    playerX: -13,
+    playerZ: -39.6,
+    playerYaw: Math.PI / 2 - 0.04,
+    district: 'downtown',
+    pointerLocked: false,
+    cameraMode: 'third',
+    nearestInteraction: null,
+    policeAlerted: false,
+    policeState: 'patrol',
+    spottedByPolice: false,
+    suspicionLevel: 0,
+    chasingCount: 0,
+    minimapEntities: [],
+    fps: 60,
+  });
+
+  const [hudVisible, setHudVisible] = useState(true);
+  const [tabletOpen, setTabletOpen] = useState(false);
+  const [tabletTab, setTabletTab] = useState<TabletTab>('orders');
+  const [activeInteraction, setActiveInteraction] = useState<InteractionTarget | null>(null);
+  const [timeScale, setTimeScale] = useState<number>(1);
+  const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
+    const id = Date.now() + Math.floor(Math.random() * 1000);
+    setToasts((prev) => [...prev.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
+
+  const refreshHubData = useCallback(async () => {
+    if (!multiplayerClient.getToken()) return;
+    try {
+      const [mine, pub, fr, invs] = await Promise.all([
+        multiplayerClient.getMyWorlds(),
+        multiplayerClient.getPublicWorlds(),
+        multiplayerClient.getFriends(),
+        multiplayerClient.getInvites(),
+      ]);
+      setMyWorlds(mine);
+      setPublicWorlds(pub);
+      setFriends(fr.friends);
+      setIncomingRequests(fr.incoming);
+      setOutgoingRequests(fr.outgoing);
+      setWorldInvites(invs);
+    } catch {
+      // Ignore transient refresh errors
+    }
+  }, []);
+
+  const refreshLobbySnapshot = useCallback(async (worldId: string) => {
+    try {
+      const snap = await multiplayerClient.getWorldLobby(worldId);
+      setLobbySnapshot(snap);
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : 'Lobby konnte nicht geladen werden.', 'warn');
+    }
+  }, [pushToast]);
+
+  // Connect Socket.IO and bind real-time multiplayer listeners when logged in
+  useEffect(() => {
+    if (!currentUser) return;
+    const socket = multiplayerClient.connectSocket();
+
+    const onFriendsRefresh = () => {
+      refreshHubData();
+    };
+    const onFriendRequest = (req: FriendRequestEntry) => {
+      pushToast(`Neue Freundschaftsanfrage von ${req.fromUser.displayName}!`, 'info');
+      refreshHubData();
+    };
+    const onWorldInvite = (inv: WorldInviteEntry) => {
+      pushToast(`${inv.fromUser.displayName} lädt dich in „${inv.worldName}“ ein!`, 'info');
+      refreshHubData();
+    };
+    const onLobbyUpdated = ({ worldId }: { worldId: string }) => {
+      refreshHubData();
+      setLobbySnapshot((cur) => {
+        if (cur && cur.world.id === worldId) {
+          refreshLobbySnapshot(worldId);
+        }
+        return cur;
+      });
+    };
+    const onWorldJoined = (payload: {
+      world: WorldSummary;
+      sharedState: SharedWorldState;
+      myPlayerState: PlayerWorldState;
+      remotePlayers: RemotePlayerPresence[];
+      chatHistory: ChatMessageEntry[];
+    }) => {
+      sharedWorldRef.current = payload.sharedState;
+      myPlayerWorldRef.current = payload.myPlayerState;
+      vehiclesRef.current = payload.sharedState.vehicles ?? [];
+      activeVehicleIdRef.current = payload.myPlayerState.vehicleId;
+      setActiveVehicleId(payload.myPlayerState.vehicleId);
+      remotePlayersRef.current = payload.remotePlayers;
+      setRemotePlayers(payload.remotePlayers);
+      setChatMessages(payload.chatHistory);
+      setInitialPlayerPos({
+        x: payload.myPlayerState.x,
+        y: payload.myPlayerState.y,
+        z: payload.myPlayerState.z,
+        yaw: payload.myPlayerState.yaw,
+      });
+      setActiveWorld(payload.world);
+      setLobbySnapshot(null);
+      setGameState((prev) => mergeWorldToGameState(prev, payload.sharedState, payload.myPlayerState));
+      setScreen('playing_multiplayer');
+    };
+    const onWorldState = ({ worldId, sharedState }: { worldId: string; sharedState: SharedWorldState }) => {
+      if (activeWorldRef.current?.id !== worldId) return;
+      sharedWorldRef.current = sharedState;
+      // Preserve local active vehicle coordinates if currently driving
+      const activeVehId = activeVehicleIdRef.current;
+      vehiclesRef.current = (sharedState.vehicles ?? []).map((sv) => {
+        if (activeVehId && sv.id === activeVehId) {
+          const localVeh = vehiclesRef.current.find((v) => v.id === sv.id);
+          if (localVeh) {
+            return { ...sv, x: localVeh.x, z: localVeh.z, yaw: localVeh.yaw };
+          }
+        }
+        return sv;
+      });
+      if (myPlayerWorldRef.current) {
+        setGameState((prev) => mergeWorldToGameState(prev, sharedState, myPlayerWorldRef.current!));
+      }
+    };
+    const onPlayerSync = ({
+      worldId,
+      playerState,
+    }: {
+      worldId: string;
+      playerState: PlayerWorldState;
+    }) => {
+      if (activeWorldRef.current?.id !== worldId) return;
+      myPlayerWorldRef.current = playerState;
+      activeVehicleIdRef.current = playerState.vehicleId;
+      setActiveVehicleId(playerState.vehicleId);
+      setActiveWorld((w) => (w ? { ...w, myRole: playerState.role } : w));
+      if (sharedWorldRef.current) {
+        setGameState((prev) => mergeWorldToGameState(prev, sharedWorldRef.current!, playerState));
+      }
+    };
+    const onPresence = ({
+      worldId,
+      players,
+    }: {
+      worldId: string;
+      players: RemotePlayerPresence[];
+    }) => {
+      if (activeWorldRef.current?.id !== worldId) return;
+      remotePlayersRef.current = players;
+      setRemotePlayers(players);
+    };
+    const onPlayerMoved = (rp: RemotePlayerPresence) => {
+      const list = remotePlayersRef.current;
+      const idx = list.findIndex((p) => p.userId === rp.userId);
+      if (idx >= 0) {
+        list[idx] = rp;
+      } else {
+        list.push(rp);
+      }
+    };
+    const onVehicleMoved = (v: {
+      vehicleId: string;
+      x: number;
+      z: number;
+      yaw: number;
+      driverUserId: string;
+    }) => {
+      if (v.driverUserId === currentUser.id) return;
+      const veh = vehiclesRef.current.find((item) => item.id === v.vehicleId);
+      if (veh) {
+        veh.x = v.x;
+        veh.z = v.z;
+        veh.yaw = v.yaw;
+      }
+    };
+    const onToast = (payload: { text: string; tone: 'success' | 'warn' | 'info' }) => {
+      if (payload.tone === 'success') soundEngine.playCash();
+      else if (payload.tone === 'warn') soundEngine.playAlert();
+      pushToast(payload.text, payload.tone);
+    };
+    const onSuspiciousPulse = (payload: { severity: number; label: string }) => {
+      suspiciousPulseRef.current = {
+        at: performance.now(),
+        severity: payload.severity,
+        label: payload.label,
+      };
+    };
+    const onTeleport = (payload: { x: number; z: number }) => {
+      teleportTargetRef.current = { x: payload.x, z: payload.z };
+    };
+    const onChatMessage = (entry: ChatMessageEntry) => {
+      setChatMessages((prev) => [...prev.slice(-80), entry]);
+    };
+    const onTradeIncoming = (trade: TradeOfferPayload) => {
+      soundEngine.playClick();
+      setIncomingTrade(trade);
+    };
+    const onWorldRemoved = ({ worldId }: { worldId: string }) => {
+      if (activeWorldRef.current?.id === worldId) {
+        setActiveWorld(null);
+        setScreen('worlds');
+      }
+      setLobbySnapshot((cur) => (cur?.world.id === worldId ? null : cur));
+      pushToast('Die Welt wurde geschlossen oder du wurdest entfernt.', 'warn');
+      refreshHubData();
+    };
+
+    socket.on('friends:refresh', onFriendsRefresh);
+    socket.on('friend:request', onFriendRequest);
+    socket.on('world:invite', onWorldInvite);
+    socket.on('world:lobby_updated', onLobbyUpdated);
+    socket.on('world:joined', onWorldJoined);
+    socket.on('world:state', onWorldState);
+    socket.on('world:player_sync', onPlayerSync);
+    socket.on('world:presence', onPresence);
+    socket.on('player:moved', onPlayerMoved);
+    socket.on('vehicle:moved', onVehicleMoved);
+    socket.on('world:toast', onToast);
+    socket.on('world:suspicious_pulse', onSuspiciousPulse);
+    socket.on('world:teleport', onTeleport);
+    socket.on('chat:message', onChatMessage);
+    socket.on('trade:incoming', onTradeIncoming);
+    socket.on('world:kicked', onWorldRemoved);
+    socket.on('world:deleted', onWorldRemoved);
+
+    refreshHubData();
+
+    return () => {
+      socket.off('friends:refresh', onFriendsRefresh);
+      socket.off('friend:request', onFriendRequest);
+      socket.off('world:invite', onWorldInvite);
+      socket.off('world:lobby_updated', onLobbyUpdated);
+      socket.off('world:joined', onWorldJoined);
+      socket.off('world:state', onWorldState);
+      socket.off('world:player_sync', onPlayerSync);
+      socket.off('world:presence', onPresence);
+      socket.off('player:moved', onPlayerMoved);
+      socket.off('vehicle:moved', onVehicleMoved);
+      socket.off('world:toast', onToast);
+      socket.off('world:suspicious_pulse', onSuspiciousPulse);
+      socket.off('world:teleport', onTeleport);
+      socket.off('chat:message', onChatMessage);
+      socket.off('trade:incoming', onTradeIncoming);
+      socket.off('world:kicked', onWorldRemoved);
+      socket.off('world:deleted', onWorldRemoved);
+    };
+  }, [currentUser, pushToast, refreshHubData, refreshLobbySnapshot]);
+
+  // Solo Mode Commit State & 1Hz Tick (kept intact for local single-player)
+  const commitState = useCallback(
+    (updater: (prev: GameState) => GameState) => {
+      setGameState((prev) => {
+        let current = updater(prev);
+        for (let pass = 0; pass < 2; pass++) {
+          const missionRes = evaluateMissions(current);
+          current = missionRes.next;
+          if (missionRes.completedNow.length > 0) {
+            soundEngine.playLevelUp();
+            missionRes.completedNow.forEach((m) => {
+              pushToast(`Mission erfüllt: ${m.title} (+$${m.rewardCash}, +${m.rewardXp} XP)`, 'success');
+            });
+          }
+
+          const storyRes = evaluateBenzieStory(current);
+          current = storyRes.next;
+          if (storyRes.completedChapters.length > 0) {
+            soundEngine.playLevelUp();
+            storyRes.completedChapters.forEach((c) => {
+              pushToast(
+                `Benzie-Story ${c.title} abgeschlossen! (+$${c.rewardCash}, +${c.rewardRep} Ruf)`,
+                'success'
+              );
+            });
+          }
+
+          const unlockRes = evaluateDistrictUnlocks(current);
+          current = unlockRes.next;
+          if (unlockRes.unlockedNow.length > 0) {
+            soundEngine.playLevelUp();
+            unlockRes.unlockedNow.forEach((did) => {
+              pushToast(`Neues Gebiet freigeschaltet: ${DISTRICTS[did].name}!`, 'success');
+            });
+          }
+        }
+
+        if (current.level > prev.level) {
+          soundEngine.playLevelUp();
+          pushToast(`Level ${current.level} erreicht: ${getRankTitle(current.level)}!`, 'success');
+        }
+        gameStateRef.current = current;
+        return current;
+      });
+    },
+    [pushToast]
+  );
+
+  // Solo-only 1Hz Simulation Loop
+  useEffect(() => {
+    if (screen !== 'playing_solo') return;
+    let autosaveTick = 0;
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      autosaveTick += 1;
+
+      commitState((prev) => {
+        let next = { ...prev };
+        if (timeScale > 0) {
+          const prevHour = next.timeOfDay;
+          let newHour = prevHour + (1 / 22) * timeScale;
+          if (newHour >= 24) {
+            newHour -= 24;
+            next.day += 1;
+            const { passiveIncome, dealerIncome, territoryTribute } = getOwnedPropertyTotalIncome(next);
+            const totalDaily = passiveIncome + dealerIncome + territoryTribute;
+            const nextProps = { ...next.properties };
+            for (const key of Object.keys(nextProps)) {
+              nextProps[key] = { ...nextProps[key], launderedToday: 0 };
+            }
+            next.properties = nextProps;
+            if (totalDaily > 0) {
+              next.bank += passiveIncome;
+              next.cash += dealerIncome + territoryTribute;
+              next.stats = {
+                ...next.stats,
+                totalCashEarned: next.stats.totalCashEarned + totalDaily,
+              };
+              pushToast(
+                `Tag ${next.day}: +$${passiveIncome} Bank, +$${dealerIncome} Dealer & +$${territoryTribute} Gebiets-Tribut`,
+                'success'
+              );
+            }
+          }
+          next.timeOfDay = newHour;
+        }
+
+        if (next.activeBatches.length > 0) {
+          const remaining = [];
+          for (const batch of next.activeBatches) {
+            const elapsed = (now - batch.startedAt) / 1000;
+            if (elapsed >= batch.durationSec) {
+              const addedRes = addItemToBackpack(next, batch.outputItemId, batch.outputQty);
+              next = addedRes.next;
+              if (addedRes.added < batch.outputQty) {
+                const overflow = batch.outputQty - addedRes.added;
+                const propState = next.properties[batch.propertyId];
+                if (propState) {
+                  next = {
+                    ...next,
+                    properties: {
+                      ...next.properties,
+                      [batch.propertyId]: {
+                        ...propState,
+                        storedItems: {
+                          ...propState.storedItems,
+                          [batch.outputItemId]:
+                            (propState.storedItems[batch.outputItemId] ?? 0) + overflow,
+                        },
+                      },
+                    },
+                  };
+                }
+              }
+              const xpRes = awardXp(next, batch.xpReward);
+              next = xpRes.next;
+              next.stats = { ...next.stats, batchesCrafted: next.stats.batchesCrafted + 1 };
+              soundEngine.playCash();
+              pushToast(`Produktion fertig: +${batch.outputQty}x ${ITEMS[batch.outputItemId]?.name}`, 'success');
+            } else {
+              remaining.push(batch);
+            }
+          }
+          next.activeBatches = remaining;
+        }
+
+        if (autosaveTick % 35 === 0) {
+          const totalChemists = Object.values(next.properties).reduce(
+            (s, p) => s + (p.owned ? p.staffChemists : 0),
+            0
+          );
+          if (totalChemists > 0) {
+            const prodId = next.level >= 3 ? 'gold_harz' : 'gruenes_kraut';
+            const res = addItemToBackpack(next, prodId, totalChemists);
+            next = res.next;
+            if (res.added > 0) {
+              pushToast(`Deine Chemiker haben +${res.added}x ${ITEMS[prodId]?.name} geliefert.`, 'info');
+            }
+          }
+        }
+
+        if (next.orders.length < 3 && Math.random() < 0.14) {
+          const ord = generateDynamicOrder(next);
+          if (ord) {
+            next.orders = [...next.orders, ord];
+            pushToast(`Neue SMS-Bestellung von ${ord.npcName} ($${ord.offerTotal})`, 'info');
+          }
+        }
+
+        next.wantedStars = Math.min(5, Math.floor(next.heat / 20));
+        return next;
+      });
+
+      if (autosaveTick % 15 === 0) {
+        saveGameToStorage(gameStateRef.current);
+      }
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [commitState, pushToast, screen, timeScale]);
+
+  // Multiplayer Time-Of-Day smooth client interpolation (clock stays synced every second via server)
+  useEffect(() => {
+    if (screen !== 'playing_multiplayer') return;
+    const interval = window.setInterval(() => {
+      const speed =
+        activeWorldRef.current?.difficulty === 'kartell'
+          ? 1 / 16
+          : activeWorldRef.current?.difficulty === 'schwer'
+            ? 1 / 18
+            : activeWorldRef.current?.difficulty === 'leicht'
+              ? 1 / 25
+              : 1 / 22;
+      setGameState((prev) => {
+        let h = prev.timeOfDay + speed;
+        let d = prev.day;
+        if (h >= 24) {
+          h -= 24;
+          d += 1;
+        }
+        return { ...prev, timeOfDay: h, day: d };
+      });
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [screen]);
+
+  const isMultiplayer = screen === 'playing_multiplayer';
+
+  // Hybrid Gameplay Action Handlers (Multiplayer routes to authoritative Node server)
+  const handleExecuteDeal = useCallback(
+    (npcId: string, itemId: string, qty: number, totalOffer: number) => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'execute_deal', npcId, itemId, qty, totalOffer });
+        setActiveInteraction(null);
+        return;
+      }
+      const npc = NPC_CUSTOMERS.find((n) => n.id === npcId);
+      const item = ITEMS[itemId];
+      if (!npc || !item) return;
+
+      const chance = computeDealAcceptance(itemId, totalOffer / qty, npc, gameStateRef.current);
+      if (Math.random() * 100 <= chance) {
+        soundEngine.playCash();
+        commitState((prev) => {
+          let next = removeItemFromBackpack(prev, itemId, qty);
+          const sealRank = next.upgrades['verpackung'] ?? 0;
+          const heatAdd = Math.max(2, Math.round(item.heatImpact * qty * (1 - sealRank * 0.22)));
+          const newHeat = Math.min(100, next.heat + heatAdd);
+          next = {
+            ...next,
+            cash: next.cash + totalOffer,
+            heat: newHeat,
+            wantedStars: Math.min(5, Math.floor(newHeat / 20)),
+            npcLoyalty: { ...next.npcLoyalty, [npcId]: Math.min(100, (next.npcLoyalty[npcId] ?? npc.loyalty) + 4) },
+            stats: {
+              ...next.stats,
+              dealsCompleted: next.stats.dealsCompleted + 1,
+              totalCashEarned: next.stats.totalCashEarned + totalOffer,
+            },
+          };
+          const xpRes = awardXp(next, 24 * qty);
+          const shifted = shiftDistrictInfluence(xpRes.next, npc.district, 'player', 6 * qty);
+          if (shifted.newDominant === 'player') {
+            pushToast(`Gebiet übernommen: Dein Syndikat kontrolliert ${DISTRICTS[npc.district].name}!`, 'success');
+          }
+          return shifted.next;
+        });
+        pushToast(`Deal mit ${npc.name} abgeschlossen: +$${totalOffer}`, 'success');
+        suspiciousPulseRef.current = {
+          at: performance.now(),
+          severity: 26,
+          label: 'Polizei hat deinen Straßendeal beobachtet!',
+        };
+        setActiveInteraction(null);
+      } else {
+        soundEngine.playAlert();
+        commitState((prev) => {
+          const newHeat = Math.min(100, prev.heat + 22);
+          return {
+            ...prev,
+            heat: newHeat,
+            wantedStars: Math.min(5, Math.floor(newHeat / 20)),
+            npcLoyalty: { ...prev.npcLoyalty, [npcId]: Math.max(0, (prev.npcLoyalty[npcId] ?? npc.loyalty) - 6) },
+          };
+        });
+        suspiciousPulseRef.current = {
+          at: performance.now(),
+          severity: 30,
+          label: 'Gescheiterter Deal — Streife nimmt Verfolgung auf!',
+        };
+        pushToast(`${npc.name} hat den Preis abgelehnt! Polizei alarmiert (+Heat).`, 'warn');
+        setActiveInteraction(null);
+      }
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleBuyWholesale = useCallback(
+    (itemId: string, qty: number, surcharge: number) => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'buy_wholesale', itemId, qty, surcharge });
+        return;
+      }
+      const item = ITEMS[itemId];
+      if (!item) return;
+      const totalCost = Math.round(item.buyPrice * (1 + surcharge)) * qty;
+      const prev = gameStateRef.current;
+      if (prev.cash < totalCost) {
+        pushToast('Nicht genug Bargeld!', 'warn');
+        return;
+      }
+      const space = getBackpackCapacity(prev) - getBackpackCount(prev.backpack);
+      if (space < qty) {
+        pushToast('Rucksack ist voll!', 'warn');
+        return;
+      }
+      soundEngine.playCash();
+      commitState((cur) => {
+        const res = addItemToBackpack(cur, itemId, qty);
+        return {
+          ...res.next,
+          cash: res.next.cash - totalCost,
+          stats: { ...res.next.stats, rawBought: res.next.stats.rawBought + (item.category === 'raw' ? qty : 0) },
+        };
+      });
+      pushToast(`Gekauft: ${qty}x ${item.name} (-$${totalCost})`, 'info');
+      if (surcharge === 0 && item.category === 'raw') {
+        suspiciousPulseRef.current = {
+          at: performance.now(),
+          severity: 22,
+          label: 'Verdächtiger Rohstoff-Handel von Streife gesichtet!',
+        };
+      }
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleBuyProperty = useCallback(
+    (propertyId: string) => {
+      if (isMultiplayer) {
+        soundEngine.playLevelUp();
+        multiplayerClient.sendWorldAction({ type: 'buy_property', propertyId });
+        return;
+      }
+      const prop = PROPERTIES.find((p) => p.id === propertyId);
+      if (!prop) return;
+      const cur = gameStateRef.current;
+      if (cur.properties[propertyId]?.owned || cur.bank < prop.price || cur.level < prop.minLevel) return;
+      soundEngine.playLevelUp();
+      commitState((prev) => {
+        const xpRes = awardXp(
+          {
+            ...prev,
+            bank: prev.bank - prop.price,
+            properties: { ...prev.properties, [propertyId]: { ...prev.properties[propertyId], owned: true } },
+          },
+          120
+        );
+        return shiftDistrictInfluence(xpRes.next, prop.district, 'player', 14).next;
+      });
+      pushToast(`Geschäft erworben: ${prop.name}!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleStartCraft = useCallback(
+    (propertyId: string, recipeId: string) => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({ type: 'start_craft', propertyId, recipeId });
+        return;
+      }
+      const rec = RECIPES.find((r) => r.id === recipeId);
+      const prop = PROPERTIES.find((p) => p.id === propertyId);
+      if (!rec || !prop) return;
+      const cur = gameStateRef.current;
+      if ((cur.backpack[rec.inputItemId] ?? 0) < rec.inputQty) return;
+      if (rec.secondaryItemId && (cur.backpack[rec.secondaryItemId] ?? 0) < (rec.secondaryQty ?? 1)) return;
+      if (cur.activeBatches.filter((b) => b.propertyId === propertyId).length >= prop.workbenches) return;
+
+      soundEngine.playClick();
+      const speedRank = cur.upgrades['labor_speed'] ?? 0;
+      const durationSec = Math.max(3, Math.round(rec.durationSec * Math.pow(0.8, speedRank)));
+      commitState((prev) => {
+        let next = removeItemFromBackpack(prev, rec.inputItemId, rec.inputQty);
+        if (rec.secondaryItemId) next = removeItemFromBackpack(next, rec.secondaryItemId, rec.secondaryQty ?? 1);
+        return {
+          ...next,
+          activeBatches: [
+            ...next.activeBatches,
+            {
+              id: `batch_${Date.now()}_${Math.random()}`,
+              recipeId: rec.id,
+              propertyId,
+              startedAt: Date.now(),
+              durationSec,
+              outputItemId: rec.outputItemId,
+              outputQty: rec.outputQty,
+              xpReward: rec.xpReward,
+            },
+          ],
+        };
+      });
+      pushToast(`Verarbeitung gestartet: ${rec.name} (${durationSec}s)`, 'info');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleTransferItem = useCallback(
+    (propertyId: string, itemId: string, qty: number, toStorage: boolean) => {
+      soundEngine.playClick();
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'transfer_item', propertyId, itemId, qty, toStorage });
+        return;
+      }
+      commitState((prev) => {
+        const propState = prev.properties[propertyId];
+        if (!propState?.owned) return prev;
+        if (toStorage) {
+          if ((prev.backpack[itemId] ?? 0) < qty) return prev;
+          const next = removeItemFromBackpack(prev, itemId, qty);
+          return {
+            ...next,
+            properties: {
+              ...next.properties,
+              [propertyId]: {
+                ...propState,
+                storedItems: { ...propState.storedItems, [itemId]: (propState.storedItems[itemId] ?? 0) + qty },
+              },
+            },
+          };
+        }
+        const inStore = propState.storedItems[itemId] ?? 0;
+        if (inStore < qty) return prev;
+        const res = addItemToBackpack(prev, itemId, qty);
+        if (res.added === 0) return prev;
+        const nextStore = { ...propState.storedItems };
+        if (inStore - res.added <= 0) delete nextStore[itemId];
+        else nextStore[itemId] = inStore - res.added;
+        return {
+          ...res.next,
+          properties: { ...res.next.properties, [propertyId]: { ...propState, storedItems: nextStore } },
+        };
+      });
+    },
+    [commitState, isMultiplayer]
+  );
+
+  const handleHireStaff = useCallback(
+    (propertyId: string, role: 'dealer' | 'chemist') => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'hire_staff', propertyId, role });
+        return;
+      }
+      const cost = role === 'dealer' ? 650 : 850;
+      const prop = PROPERTIES.find((p) => p.id === propertyId);
+      if (!prop) return;
+      const cur = gameStateRef.current;
+      const ps = cur.properties[propertyId];
+      if (!ps?.owned || cur.bank < cost || ps.staffDealers + ps.staffChemists >= prop.maxStaff) return;
+      soundEngine.playCash();
+      commitState((prev) => ({
+        ...prev,
+        bank: prev.bank - cost,
+        properties: {
+          ...prev.properties,
+          [propertyId]: {
+            ...prev.properties[propertyId],
+            staffDealers: prev.properties[propertyId].staffDealers + (role === 'dealer' ? 1 : 0),
+            staffChemists: prev.properties[propertyId].staffChemists + (role === 'chemist' ? 1 : 0),
+          },
+        },
+      }));
+      pushToast(`${role === 'dealer' ? 'Dealer' : 'Chemiker'} für ${prop.name} eingestellt!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleLaunderCash = useCallback(
+    (propertyId: string, amount: number) => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'launder_cash', propertyId, amount });
+        return;
+      }
+      const prop = PROPERTIES.find((p) => p.id === propertyId);
+      if (!prop || amount <= 0) return;
+      const cur = gameStateRef.current;
+      const ps = cur.properties[propertyId];
+      if (!ps?.owned || cur.cash < amount || ps.launderedToday + amount > prop.dailyLaunderCap) return;
+      const cleanBank = Math.round(amount * 0.95);
+      soundEngine.playCash();
+      commitState((prev) => ({
+        ...prev,
+        cash: prev.cash - amount,
+        bank: prev.bank + cleanBank,
+        properties: {
+          ...prev.properties,
+          [propertyId]: { ...prev.properties[propertyId], launderedToday: prev.properties[propertyId].launderedToday + amount },
+        },
+        stats: { ...prev.stats, totalLaundered: prev.stats.totalLaundered + amount },
+      }));
+      pushToast(`$${amount} gewaschen → +$${cleanBank} aufs Bankkonto`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleAtmTransfer = useCallback(
+    (amount: number, toBank: boolean) => {
+      if (amount <= 0) return;
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'atm_transfer', amount, toBank });
+        return;
+      }
+      const cur = gameStateRef.current;
+      if (toBank && cur.cash < amount) return;
+      if (!toBank && cur.bank < amount) return;
+      soundEngine.playCash();
+      commitState((prev) =>
+        toBank
+          ? { ...prev, cash: prev.cash - amount, bank: prev.bank + Math.round(amount * 0.9) }
+          : { ...prev, bank: prev.bank - amount, cash: prev.cash + amount }
+      );
+      pushToast(toBank ? `$${amount} eingezahlt` : `$${amount} abgehoben`, 'info');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleDeliverOrder = useCallback(
+    (orderId: string) => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'deliver_order', orderId });
+        setActiveInteraction(null);
+        return;
+      }
+      const cur = gameStateRef.current;
+      const ord = cur.orders.find((o) => o.id === orderId);
+      if (!ord || (cur.backpack[ord.itemId] ?? 0) < ord.quantity) return;
+      soundEngine.playCash();
+      commitState((prev) => {
+        let next = removeItemFromBackpack(prev, ord.itemId, ord.quantity);
+        next = {
+          ...next,
+          cash: next.cash + ord.offerTotal,
+          orders: next.orders.filter((o) => o.id !== orderId),
+          heat: Math.min(100, next.heat + 8),
+          stats: { ...next.stats, dealsCompleted: next.stats.dealsCompleted + 1, totalCashEarned: next.stats.totalCashEarned + ord.offerTotal },
+        };
+        return awardXp(next, 55 * ord.quantity).next;
+      });
+      pushToast(`Auftrag für ${ord.npcName} geliefert: +$${ord.offerTotal}!`, 'success');
+      suspiciousPulseRef.current = { at: performance.now(), severity: 28, label: 'Polizei hat die Übergabe beobachtet!' };
+      setActiveInteraction(null);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleBuyUpgrade = useCallback(
+    (upgradeId: string) => {
+      if (isMultiplayer) {
+        soundEngine.playLevelUp();
+        multiplayerClient.sendWorldAction({ type: 'buy_upgrade', upgradeId });
+        return;
+      }
+      const upg = UPGRADES.find((u) => u.id === upgradeId);
+      if (!upg) return;
+      const cur = gameStateRef.current;
+      const rank = cur.upgrades[upgradeId] ?? 0;
+      const price = Math.round(upg.price * Math.pow(1.45, rank));
+      if (rank >= upg.maxRank || cur.level < upg.minLevel || cur.bank < price) return;
+      soundEngine.playLevelUp();
+      commitState((prev) => ({
+        ...prev,
+        bank: prev.bank - price,
+        upgrades: { ...prev.upgrades, [upgradeId]: rank + 1 },
+      }));
+      pushToast(`Upgrade installiert: ${upg.name} (Stufe ${rank + 1})`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleCartelAction = useCallback(
+    (npcId: string, action: 'talk' | 'tribute' | 'deliver_pack') => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({ type: 'cartel_action', npcId, action });
+        return;
+      }
+      const npc = CARTEL_NPCS.find((c) => c.id === npcId);
+      if (!npc) return;
+      if (action === 'talk') {
+        soundEngine.playClick();
+        commitState((prev) => {
+          const nextRep = Math.min(100, prev.benzieRep + (prev.stats.talkedToBenzie ? 4 : 8));
+          return {
+            ...prev,
+            benzieRep: nextRep,
+            factionRelations: { ...prev.factionRelations, benzie: nextRep },
+            stats: { ...prev.stats, talkedToBenzie: true },
+          };
+        });
+        pushToast(`Gespräch mit ${npc.name}: Benzie-Ruf gestiegen!`, 'info');
+      } else if (action === 'tribute') {
+        if (gameStateRef.current.cash < 300) {
+          pushToast('Nicht genug Bargeld ($300 benötigt).', 'warn');
+          return;
+        }
+        soundEngine.playCash();
+        commitState((prev) => {
+          const nextRep = Math.min(100, prev.benzieRep + 12);
+          let next: GameState = {
+            ...prev,
+            cash: prev.cash - 300,
+            benzieRep: nextRep,
+            factionRelations: {
+              ...prev.factionRelations,
+              benzie: nextRep,
+              westside_crew: Math.max(-100, (prev.factionRelations.westside_crew ?? 0) - 4),
+            },
+            stats: { ...prev.stats, cartelTasksCompleted: prev.stats.cartelTasksCompleted + 1 },
+          };
+          next = shiftDistrictInfluence(next, npc.district, 'benzie', 8).next;
+          return awardXp(next, 35).next;
+        });
+        pushToast(`Tribut an ${npc.name} gezahlt (+12 Benzie-Ruf).`, 'success');
+      } else {
+        const firstProd = Object.entries(gameStateRef.current.backpack).find(
+          ([id, qty]) => qty > 0 && ITEMS[id]?.category === 'product'
+        );
+        if (!firstProd) return;
+        const [itemId] = firstProd;
+        const payout = Math.round((ITEMS[itemId]?.baseStreetPrice ?? 80) * 2.2);
+        soundEngine.playCash();
+        commitState((prev) => {
+          let next = removeItemFromBackpack(prev, itemId, 1);
+          const nextRep = Math.min(100, next.benzieRep + 18);
+          next = {
+            ...next,
+            cash: next.cash + payout,
+            benzieRep: nextRep,
+            factionRelations: { ...next.factionRelations, benzie: nextRep },
+            stats: { ...next.stats, totalCashEarned: next.stats.totalCashEarned + payout, cartelTasksCompleted: next.stats.cartelTasksCompleted + 1 },
+          };
+          next = shiftDistrictInfluence(next, npc.district, 'benzie', 10).next;
+          return awardXp(next, 60).next;
+        });
+        pushToast(`Kartell-Paket an ${npc.name} geliefert: +$${payout} & +18 Ruf!`, 'success');
+      }
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleTerritoryCampaign = useCallback(
+    (districtId: DistrictId, mode: 'player' | 'benzie') => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'territory_campaign', districtId, mode });
+        return;
+      }
+      const cost = mode === 'player' ? 450 : 300;
+      if (gameStateRef.current.cash < cost) {
+        pushToast(`Nicht genug Bargeld ($${cost} benötigt).`, 'warn');
+        return;
+      }
+      soundEngine.playCash();
+      commitState((prev) => {
+        let next: GameState = { ...prev, cash: prev.cash - cost };
+        if (mode === 'benzie') {
+          const nextRep = Math.min(100, next.benzieRep + 8);
+          next = { ...next, benzieRep: nextRep, factionRelations: { ...next.factionRelations, benzie: nextRep } };
+        } else {
+          next = { ...next, factionRelations: { ...next.factionRelations, westside_crew: Math.max(-100, (next.factionRelations.westside_crew ?? 0) - 5) } };
+        }
+        const shifted = shiftDistrictInfluence(next, districtId, mode, mode === 'player' ? 18 : 15);
+        if (shifted.newDominant) {
+          pushToast(`${DISTRICTS[districtId].name} wird jetzt von ${FACTIONS[shifted.newDominant].name} kontrolliert!`, 'success');
+        }
+        return awardXp(shifted.next, 45).next;
+      });
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleBlockedByDistrict = useCallback(
+    (districtId: DistrictId) => {
+      const def = DISTRICTS[districtId];
+      pushToast(`Gebiet gesperrt: ${def.name} – ${def.unlockRequirement.summaryText}`, 'warn');
+    },
+    [pushToast]
+  );
+
+  const handleArrest = useCallback(() => {
+    soundEngine.playAlert();
+    setActiveInteraction(null);
+    setTabletOpen(false);
+    if (isMultiplayer) {
+      multiplayerClient.sendWorldAction({ type: 'arrest' });
+      return;
+    }
+    teleportTargetRef.current = { x: -24, z: -123 };
+    commitState((prev) => {
+      const fine = Math.min(prev.cash + prev.bank, 180 + prev.wantedStars * 90);
+      let remFine = fine;
+      let nextCash = prev.cash;
+      let nextBank = prev.bank;
+      if (nextCash >= remFine) nextCash -= remFine;
+      else {
+        remFine -= nextCash;
+        nextCash = 0;
+        nextBank = Math.max(0, nextBank - remFine);
+      }
+      const nextPack: Record<string, number> = {};
+      for (const [id, qty] of Object.entries(prev.backpack)) {
+        if (ITEMS[id]?.category !== 'product') nextPack[id] = qty;
+      }
+      return {
+        ...prev,
+        cash: nextCash,
+        bank: nextBank,
+        heat: 0,
+        wantedStars: 0,
+        backpack: nextPack,
+        stats: { ...prev.stats, timesArrested: prev.stats.timesArrested + 1 },
+      };
+    });
+    pushToast('Von der Polizei geschnappt! Ware beschlagnahmt & Bußgeld verhängt.', 'warn');
+  }, [commitState, isMultiplayer, pushToast]);
+
+  const handlePoliceSpotted = useCallback(
+    (heatGain: number, reason: string) => {
+      soundEngine.playSirenPulse();
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'police_spotted', heatGain, reason });
+        return;
+      }
+      commitState((prev) => {
+        const nextHeat = Math.min(100, Math.max(24, prev.heat + heatGain));
+        return { ...prev, heat: nextHeat, wantedStars: Math.min(5, Math.floor(nextHeat / 20)) };
+      });
+      pushToast(reason, 'warn');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handlePursuitEscaped = useCallback(() => {
+    soundEngine.playLevelUp();
+    if (isMultiplayer) {
+      multiplayerClient.sendWorldAction({ type: 'pursuit_escaped' });
+      return;
+    }
+    commitState((prev) => awardXp(prev, 35).next);
+    pushToast('Fahndung abgeschüttelt! (+35 XP)', 'success');
+  }, [commitState, isMultiplayer, pushToast]);
+
+  const handleStaminaUpdate = useCallback((stamina: number) => {
+    gameStateRef.current.stamina = stamina;
+    setGameState((prev) => (Math.abs(prev.stamina - stamina) > 2 ? { ...prev, stamina } : prev));
+  }, []);
+
+  const heatSyncTimerRef = useRef(0);
+  const handleHeatDecay = useCallback(
+    (newHeat: number) => {
+      gameStateRef.current.heat = newHeat;
+      const newStars = Math.min(5, Math.floor(newHeat / 20));
+      gameStateRef.current.wantedStars = newStars;
+      setGameState((prev) =>
+        Math.abs(prev.heat - newHeat) > 1.5 ? { ...prev, heat: newHeat, wantedStars: newStars } : prev
+      );
+      if (isMultiplayer) {
+        const now = Date.now();
+        if (now - heatSyncTimerRef.current > 1000 || newHeat === 0) {
+          heatSyncTimerRef.current = now;
+          multiplayerClient.sendWorldAction({ type: 'heat_decay', newHeat });
+        }
+      }
+    },
+    [isMultiplayer]
+  );
+
+  const handleEnterWorld = useCallback(
+    async (worldId: string) => {
+      try {
+        await multiplayerClient.joinWorldSocket(worldId);
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : 'Konnte Welt nicht betreten.', 'warn');
+      }
+    },
+    [pushToast]
+  );
+
+  const handleExitToLobby = useCallback(async () => {
+    const wid = activeWorld?.id;
+    multiplayerClient.leaveWorldSocket();
+    activeVehicleIdRef.current = null;
+    setActiveVehicleId(null);
+    setTabletOpen(false);
+    setActiveInteraction(null);
+    setChatOpen(false);
+    setTradeTarget(null);
+    setIncomingTrade(null);
+    setInGameFriendsOpen(false);
+    setActiveWorld(null);
+    setScreen('worlds');
+    await refreshHubData();
+    if (wid) {
+      await refreshLobbySnapshot(wid);
+    }
+  }, [activeWorld?.id, refreshHubData, refreshLobbySnapshot]);
+
+  const isModalOpen =
+    tabletOpen ||
+    Boolean(activeInteraction) ||
+    chatOpen ||
+    inGameFriendsOpen ||
+    Boolean(tradeTarget) ||
+    Boolean(incomingTrade);
+
+  const carriedList = Object.entries(gameState.backpack).filter(([, qty]) => qty > 0);
+  const [selectedSlot, setSelectedSlot] = useState<number>(1);
+
+  useEffect(() => {
+    if (screen !== 'playing_solo' && screen !== 'playing_multiplayer') return;
+    const onKeyShortcuts = (e: KeyboardEvent) => {
+      if (e.code === 'KeyT' && !isModalOpen && isMultiplayer) {
+        e.preventDefault();
+        if (document.pointerLockElement) document.exitPointerLock();
+        setChatOpen(true);
+        return;
+      }
+      if (isModalOpen) return;
+      if (e.code >= 'Digit1' && e.code <= 'Digit8') {
+        const idx = Number(e.code.replace('Digit', '')) - 1;
+        setSelectedSlot(idx);
+        if (idx === 0) {
+          soundEngine.playClick();
+          setTabletTab('orders');
+          setTabletOpen(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyShortcuts);
+    return () => window.removeEventListener('keydown', onKeyShortcuts);
+  }, [isModalOpen, isMultiplayer, screen]);
+
+  const activeMission = MISSIONS[gameState.activeMissionIndex];
+  const formattedClock = `${Math.floor(gameState.timeOfDay)
+    .toString()
+    .padStart(2, '0')}:${Math.floor((gameState.timeOfDay % 1) * 60)
+    .toString()
+    .padStart(2, '0')}`;
+  const xpNext = xpForLevel(gameState.level);
+  const xpPct = Math.min(100, Math.round((gameState.xp / Math.max(1, xpNext)) * 100));
+
+  const contextTip = activeMission
+    ? activeMission.id === 'm1_supply'
+      ? 'Folge den lila Punkten auf der Karte zu Bruno in Downtown oder bestelle Rohstoffe über dein Handy [1].'
+      : activeMission.id === 'm2_craft'
+        ? 'Geh zur grünen Hinterhof-Garage auf der Minimap und verarbeite Rohstoffe an der Werkbank.'
+        : 'Du kannst Produkte verkaufen, Gebiete übernehmen und im Multiplayer Fahrzeuge [F] nutzen.'
+    : 'Dein Untergrund-Imperium wächst. Erweitere deine Geschäfte und meide Polizeistreifen.';
+
+  const activeVehicleObj =
+    activeVehicleId ? vehiclesRef.current.find((v) => v.id === activeVehicleId) ?? null : null;
+
+  // ==========================================
+  // RENDER AUTH OR WORLDS HUB
+  // ==========================================
+  if (screen === 'auth') {
+    return (
+      <AuthScreen
+        onAuthenticated={(user) => {
+          setCurrentUser(user);
+          setScreen('worlds');
+        }}
+        onPlayOfflineSolo={() => {
+          const loaded = loadGameFromStorage();
+          const solo = loaded ?? createInitialGameState();
+          gameStateRef.current = solo;
+          setGameState(solo);
+          vehiclesRef.current = [];
+          remotePlayersRef.current = [];
+          setInitialPlayerPos({ x: -13, y: 0, z: -39.6, yaw: Math.PI / 2 - 0.04 });
+          setScreen('playing_solo');
+        }}
+      />
+    );
+  }
+
+  if (screen === 'worlds' && currentUser) {
+    return (
+      <>
+        <MainMenuWorlds
+          user={currentUser}
+          myWorlds={myWorlds}
+          publicWorlds={publicWorlds}
+          friends={friends}
+          incomingRequests={incomingRequests}
+          outgoingRequests={outgoingRequests}
+          worldInvites={worldInvites}
+          onOpenCreateWorld={() => {
+            setEditingWorld(undefined);
+            setWorldModalMode('create');
+          }}
+          onOpenLobby={refreshLobbySnapshot}
+          onQuickEnterWorld={handleEnterWorld}
+          onEditWorld={(w) => {
+            setEditingWorld(w);
+            setWorldModalMode('edit');
+          }}
+          onDeleteWorld={async (worldId) => {
+            try {
+              await multiplayerClient.deleteWorld(worldId);
+              if (lobbySnapshot?.world.id === worldId) setLobbySnapshot(null);
+              pushToast('Welt gelöscht.', 'info');
+              await refreshHubData();
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Löschen fehlgeschlagen.', 'warn');
+            }
+          }}
+          onJoinByCode={async (code) => {
+            try {
+              const world = await multiplayerClient.joinWorldByCode(code);
+              pushToast(`Welt „${world.name}“ beigetreten!`, 'success');
+              await refreshHubData();
+              await refreshLobbySnapshot(world.id);
+            } catch (err) {
+              pushToast(err instanceof Error ? err.message : 'Ungültiger Code.', 'warn');
+            }
+          }}
+          onRefreshAll={refreshHubData}
+          onPlayOfflineSolo={() => {
+            const loaded = loadGameFromStorage();
+            const solo = loaded ?? createInitialGameState();
+            gameStateRef.current = solo;
+            setGameState(solo);
+            vehiclesRef.current = [];
+            remotePlayersRef.current = [];
+            setInitialPlayerPos({ x: -13, y: 0, z: -39.6, yaw: Math.PI / 2 - 0.04 });
+            setScreen('playing_solo');
+          }}
+          onLogout={async () => {
+            await multiplayerClient.logout();
+            setCurrentUser(null);
+            setLobbySnapshot(null);
+            setScreen('auth');
+          }}
+          onNotify={pushToast}
+        />
+
+        {lobbySnapshot && (
+          <WorldLobbyModal
+            lobby={lobbySnapshot}
+            currentUserId={currentUser.id}
+            friends={friends}
+            onClose={() => setLobbySnapshot(null)}
+            onEnterWorld={handleEnterWorld}
+            onRefreshLobby={refreshLobbySnapshot}
+            onEditWorld={() => {
+              setEditingWorld(lobbySnapshot.world);
+              setWorldModalMode('edit');
+            }}
+            onDeleteWorld={async (wid) => {
+              await multiplayerClient.deleteWorld(wid);
+              setLobbySnapshot(null);
+              pushToast('Welt gelöscht.', 'info');
+              await refreshHubData();
+            }}
+            onNotify={pushToast}
+          />
+        )}
+
+        {worldModalMode && (
+          <CreateWorldModal
+            mode={worldModalMode}
+            initialWorld={editingWorld}
+            onClose={() => setWorldModalMode(null)}
+            onSubmitCreate={async (payload) => {
+              const created = await multiplayerClient.createWorld(payload);
+              pushToast(`Welt „${created.name}“ erstellt!`, 'success');
+              await refreshHubData();
+              await refreshLobbySnapshot(created.id);
+            }}
+            onSubmitEdit={async (patch) => {
+              if (!editingWorld) return;
+              await multiplayerClient.updateWorld(editingWorld.id, patch);
+              pushToast('Welteinstellungen aktualisiert.', 'success');
+              await refreshHubData();
+              if (lobbySnapshot?.world.id === editingWorld.id) {
+                await refreshLobbySnapshot(editingWorld.id);
+              }
+            }}
+          />
+        )}
+
+        <LiveInvitePopup
+          invites={worldInvites}
+          onAccept={async (inv) => {
+            const res = await multiplayerClient.respondInvite(inv.id, true);
+            await refreshHubData();
+            if (res.accepted) await refreshLobbySnapshot(res.worldId);
+          }}
+          onDecline={async (id) => {
+            await multiplayerClient.respondInvite(id, false);
+            await refreshHubData();
+          }}
+        />
+
+        {/* Toasts */}
+        <div className="pointer-events-none fixed right-4 top-20 z-50 flex flex-col items-end gap-2">
+          {toasts.map((t) => (
+            <div
+              key={t.id}
+              className={`max-w-xs rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
+                t.tone === 'success'
+                  ? 'border-emerald-600 bg-zinc-950/95 text-emerald-300'
+                  : t.tone === 'warn'
+                    ? 'border-red-600 bg-zinc-950/95 text-red-300'
+                    : 'border-zinc-700 bg-zinc-950/95 text-zinc-200'
+              }`}
+            >
+              {t.text}
+            </div>
+          ))}
+        </div>
+      </>
+    );
+  }
+
+  // ==========================================
+  // RENDER 3D GAMEPLAY (SOLO OR MULTIPLAYER)
+  // ==========================================
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
+      <GameWorldCanvas
+        key={isMultiplayer ? activeWorld?.id ?? 'mp' : 'solo'}
+        gameStateRef={gameStateRef}
+        isModalOpen={isModalOpen}
+        onHudUpdate={setHud}
+        onInteract={(target) => {
+          soundEngine.playClick();
+          setActiveInteraction(target);
+        }}
+        onToggleTablet={() => {
+          soundEngine.playClick();
+          setActiveInteraction(null);
+          setTabletOpen((o) => !o);
+        }}
+        onToggleInventory={() => {
+          soundEngine.playClick();
+          setActiveInteraction(null);
+          setTabletTab('inventory');
+          setTabletOpen(true);
+        }}
+        onToggleMap={() => {
+          soundEngine.playClick();
+          setActiveInteraction(null);
+          setTabletTab('map');
+          setTabletOpen(true);
+        }}
+        onToggleHud={() => setHudVisible((v) => !v)}
+        onArrest={handleArrest}
+        onPoliceSpotted={handlePoliceSpotted}
+        onPursuitEscaped={handlePursuitEscaped}
+        onBlockedByDistrict={handleBlockedByDistrict}
+        onStaminaUpdate={handleStaminaUpdate}
+        onHeatDecay={handleHeatDecay}
+        teleportTargetRef={teleportTargetRef}
+        suspiciousPulseRef={suspiciousPulseRef}
+        remotePlayersRef={isMultiplayer ? remotePlayersRef : undefined}
+        vehiclesRef={isMultiplayer ? vehiclesRef : undefined}
+        activeVehicleIdRef={isMultiplayer ? activeVehicleIdRef : undefined}
+        currentUserId={isMultiplayer ? currentUser?.id : undefined}
+        localAvatarColor={isMultiplayer ? currentUser?.avatarColor : undefined}
+        initialPlayerPos={initialPlayerPos}
+        onPlayerMoveEmit={
+          isMultiplayer ? (pos) => multiplayerClient.sendPlayerMove(pos) : undefined
+        }
+        onVehicleToggle={
+          isMultiplayer
+            ? (vehId, dropX, dropZ) => {
+                if (vehId) {
+                  multiplayerClient.enterVehicle(vehId);
+                  activeVehicleIdRef.current = vehId;
+                  setActiveVehicleId(vehId);
+                } else {
+                  multiplayerClient.exitVehicle(dropX, dropZ);
+                  activeVehicleIdRef.current = null;
+                  setActiveVehicleId(null);
+                }
+              }
+            : undefined
+        }
+        onVehicleMoveEmit={
+          isMultiplayer ? (payload) => multiplayerClient.sendVehicleMove(payload) : undefined
+        }
+        onTradeWithPlayer={
+          isMultiplayer ? (rp) => setTradeTarget(rp) : undefined
+        }
+        onNearestMultiplayerChange={isMultiplayer ? setNearestMultiplayer : undefined}
+      />
+
+      {hudVisible && !isModalOpen && (
+        <div className="pointer-events-none fixed inset-0 z-10 flex items-center justify-center">
+          <div className="h-1.5 w-1.5 rounded-full bg-white/90 ring-2 ring-black/40" />
+        </div>
+      )}
+
+      {hudVisible && <CompassStrip yaw={hud.playerYaw} />}
+
+      {hudVisible && isMultiplayer && activeWorld && (
+        <MultiplayerTopBar
+          world={activeWorld}
+          remotePlayers={remotePlayers}
+          activeVehicle={activeVehicleObj}
+          nearestVehicle={nearestMultiplayer.nearestVehicle}
+          nearestPlayer={nearestMultiplayer.nearestPlayer}
+          onExitToLobby={handleExitToLobby}
+          onOpenFriends={() => {
+            if (document.pointerLockElement) document.exitPointerLock();
+            setInGameFriendsOpen(true);
+          }}
+          onCheatAction={(cmd) =>
+            multiplayerClient.sendWorldAction({ type: 'cheat_command', command: cmd })
+          }
+        />
+      )}
+
+      {hudVisible && !isMultiplayer && (
+        <button
+          onClick={() => {
+            saveGameToStorage(gameStateRef.current);
+            setScreen(currentUser ? 'worlds' : 'auth');
+          }}
+          className="fixed left-1/2 top-12 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/80 px-3 py-1 text-[11px] font-semibold text-amber-300 shadow-xl hover:bg-zinc-900"
+        >
+          <Globe2 className="h-3.5 w-3.5" />
+          MEINE WELTEN (Multiplayer)
+        </button>
+      )}
+
+      {/* Top-Left Missions & Police Strip */}
+      {hudVisible && (
+        <div className="pointer-events-none fixed left-4 top-4 z-20 flex max-w-[270px] flex-col gap-2">
+          {activeMission && (
+            <div className="rounded-lg border border-white/10 bg-zinc-950/78 px-3.5 py-2.5 shadow-xl">
+              <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
+                <Compass className="h-3.5 w-3.5 text-amber-400" />
+                <span>Aktive Missionen:</span>
+              </div>
+              <div className="mt-1.5 flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-amber-200">{activeMission.title}</div>
+                  <div className="mt-0.5 text-[11px] leading-snug text-zinc-200">
+                    {activeMission.description}
+                  </div>
+                  <div className="font-mono-num mt-1 text-[11px] font-semibold text-zinc-300">
+                    ({Math.min(getMissionProgress(gameState, activeMission), activeMission.targetValue)} /{' '}
+                    {activeMission.targetValue})
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-lg border border-white/10 bg-zinc-950/75 px-3.5 py-2.5 shadow-xl">
+            <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
+              <Info className="h-3.5 w-3.5 text-sky-400" />
+              <span>Tipps:</span>
+            </div>
+            <p className="mt-1 text-[11px] leading-snug text-zinc-200">{contextTip}</p>
+          </div>
+
+          {(gameState.wantedStars > 0 ||
+            gameState.heat > 5 ||
+            hud.policeAlerted ||
+            hud.suspicionLevel > 8 ||
+            hud.policeState !== 'patrol') && (
+            <div
+              className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold shadow-xl ${
+                hud.policeState === 'chase'
+                  ? 'border-red-500 bg-red-950/92 text-red-200'
+                  : 'border-amber-500/80 bg-zinc-950/88 text-amber-300'
+              }`}
+            >
+              <div className="flex items-center gap-1.5">
+                <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
+                <span className="flex items-center gap-0.5">
+                  {[1, 2, 3, 4, 5].map((s) => (
+                    <Star
+                      key={s}
+                      className={`h-3.5 w-3.5 ${
+                        s <= gameState.wantedStars ? 'fill-red-500 text-red-500' : 'text-zinc-700'
+                      }`}
+                    />
+                  ))}
+                </span>
+                <span className="font-mono-num ml-auto text-[11px] text-zinc-200">
+                  {Math.round(gameState.heat)}%
+                </span>
+              </div>
+              <div className="text-[11px] font-medium">
+                {hud.policeState === 'chase'
+                  ? hud.spottedByPolice
+                    ? `Sichtkontakt! (${hud.chasingCount} Einheiten)`
+                    : 'Verfolgung — außer Sichtweite bleiben'
+                  : hud.policeState === 'investigate'
+                    ? 'Streife untersucht Bereich'
+                    : 'Heat sinkt'}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Top-Right Cash, Bank & Level */}
+      {hudVisible && (
+        <div className="pointer-events-none fixed right-4 top-4 z-20 flex flex-col items-end gap-2">
+          <div className="flex items-center gap-2.5 rounded-lg border border-white/15 bg-zinc-950/78 px-3.5 py-1.5 shadow-xl">
+            <span className="flex h-6 w-7 items-center justify-center rounded bg-emerald-600/90 text-xs font-extrabold text-white shadow">
+              $
+            </span>
+            <strong className="font-mono-num text-lg font-extrabold tracking-tight text-emerald-400">
+              ${gameState.cash.toLocaleString('de-DE')}
+            </strong>
+            <span className="ml-1 flex items-center gap-1 border-l border-white/15 pl-2.5 text-[11px] text-sky-300">
+              <Landmark className="h-3 w-3" />
+              <span className="font-mono-num">${gameState.bank.toLocaleString('de-DE')}</span>
+            </span>
+          </div>
+
+          <div className="flex min-w-[168px] items-center gap-2.5 rounded-lg border border-white/15 bg-zinc-950/78 px-3 py-1.5 shadow-xl">
+            <Star className="h-6 w-6 shrink-0 fill-amber-400 text-amber-300 drop-shadow" />
+            <div className="flex-1">
+              <div className="flex items-center justify-between text-xs font-bold text-amber-300">
+                <span>Lvl. {gameState.level}</span>
+                <span className="font-mono-num text-[10px] font-medium text-zinc-300">
+                  Tag {gameState.day} · {formattedClock}
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div className="h-full bg-amber-400" style={{ width: `${xpPct}%` }} />
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 rounded border border-white/10 bg-zinc-950/75 px-2.5 py-0.5 text-[11px] font-medium text-amber-200/90">
+            <span>{DISTRICTS[hud.district].name}</span>
+            <span className="text-zinc-500">·</span>
+            <span className="text-red-300">
+              Benzie {gameState.benzieRep >= 0 ? `+${gameState.benzieRep}` : gameState.benzieRep}
+            </span>
+            <span className="text-zinc-500">·</span>
+            <span className="font-mono-num text-emerald-300">
+              {getUnlockedDistrictCount(gameState)}/8 Gebiete
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Toasts */}
+      <div className="pointer-events-none fixed right-4 top-36 z-30 flex flex-col items-end gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            className={`max-w-xs rounded-lg border px-3.5 py-2 text-xs font-medium shadow-lg ${
+              t.tone === 'success'
+                ? 'border-emerald-600 bg-zinc-950/92 text-emerald-300'
+                : t.tone === 'warn'
+                  ? 'border-red-600 bg-zinc-950/92 text-red-300'
+                  : 'border-zinc-700 bg-zinc-950/92 text-zinc-200'
+            }`}
+          >
+            {t.text}
+          </div>
+        ))}
+      </div>
+
+      {/* Live Incoming Invite Popup even while playing */}
+      {isMultiplayer && (
+        <LiveInvitePopup
+          invites={worldInvites}
+          onAccept={async (inv) => {
+            const res = await multiplayerClient.respondInvite(inv.id, true);
+            await refreshHubData();
+            if (res.accepted) {
+              await handleEnterWorld(res.worldId);
+            }
+          }}
+          onDecline={async (id) => {
+            await multiplayerClient.respondInvite(id, false);
+            await refreshHubData();
+          }}
+        />
+      )}
+
+      {/* Live World Chat */}
+      {hudVisible && isMultiplayer && activeWorld && (
+        <WorldChatBox
+          messages={chatMessages}
+          open={chatOpen}
+          onToggleOpen={() => setChatOpen((o) => !o)}
+          onSendMessage={(msg) => multiplayerClient.sendChatMessage(msg)}
+          cheatsEnabled={activeWorld.cheatsEnabled}
+          isAdmin={activeWorld.myRole === 'besitzer' || activeWorld.myRole === 'administrator'}
+        />
+      )}
+
+      {/* Minimap */}
+      {hudVisible && (
+        <div className="fixed bottom-4 left-4 z-20 flex flex-col items-start gap-1">
+          <Minimap
+            playerX={hud.playerX}
+            playerZ={hud.playerZ}
+            playerYaw={hud.playerYaw}
+            entities={hud.minimapEntities}
+            territoryControl={gameState.territoryControl}
+            size={156}
+          />
+          <div className="text-[10px] text-zinc-300/80 drop-shadow">
+            {hud.pointerLocked ? 'Esc: Maus lösen · V: Kamera' : 'Klick ins Bild: Maussteuerung'}
+          </div>
+        </div>
+      )}
+
+      {/* [E] Prompt */}
+      {hudVisible && !isModalOpen && hud.nearestInteraction && (
+        <div className="fixed bottom-28 left-1/2 z-20 -translate-x-1/2">
+          <button
+            onClick={() => setActiveInteraction(hud.nearestInteraction)}
+            className="flex items-center gap-3 rounded-lg border border-emerald-500/80 bg-zinc-950/90 px-4 py-2 text-left shadow-xl hover:bg-zinc-900"
+          >
+            <span className="font-mono-num rounded bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">
+              E
+            </span>
+            <div>
+              <div className="text-xs font-bold text-white">{hud.nearestInteraction.label}</div>
+              <div className="text-[11px] text-zinc-300">{hud.nearestInteraction.sublabel}</div>
+            </div>
+          </button>
+        </div>
+      )}
+
+      {/* Hotbar */}
+      {hudVisible ? (
+        <div className="fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
+          <div className="flex items-center gap-2 text-[10px] font-medium text-zinc-300 drop-shadow">
+            <span>
+              Rucksack {getBackpackCount(gameState.backpack)}/{getBackpackCapacity(gameState)}
+            </span>
+            <span>·</span>
+            <button
+              onClick={() => {
+                setTabletTab('orders');
+                setTabletOpen(true);
+              }}
+              className="underline decoration-white/30 hover:text-white"
+            >
+              Aufträge
+            </button>
+            <span>·</span>
+            <button
+              onClick={() => {
+                setTabletTab('factions');
+                setTabletOpen(true);
+              }}
+              className="text-red-200 underline decoration-red-400/50 hover:text-white"
+            >
+              Benzie-Kartell
+            </button>
+            <span>·</span>
+            <button
+              onClick={() => {
+                setTabletTab('empire');
+                setTabletOpen(true);
+              }}
+              className="underline decoration-white/30 hover:text-white"
+            >
+              Geschäfte
+            </button>
+            <span>·</span>
+            <button
+              onClick={() => {
+                setTabletTab('map');
+                setTabletOpen(true);
+              }}
+              className="underline decoration-white/30 hover:text-white"
+            >
+              Karte [M]
+            </button>
+          </div>
+
+          <div className="flex items-end gap-2">
+            {Array.from({ length: 8 }).map((_, slotIdx) => {
+              const isSelected = selectedSlot === slotIdx;
+              if (slotIdx === 0) {
+                return (
+                  <button
+                    key={slotIdx}
+                    onClick={() => {
+                      setSelectedSlot(0);
+                      setTabletTab('orders');
+                      setTabletOpen(true);
+                    }}
+                    title="Smartphone / Tablet öffnen (1 oder Tab)"
+                    className="group flex flex-col items-center"
+                  >
+                    <div
+                      className={`relative flex h-14 w-14 items-center justify-center rounded-lg border-2 bg-zinc-950/78 shadow-lg transition-colors ${
+                        isSelected ? 'border-white bg-zinc-900/90' : 'border-white/20 hover:border-white/50'
+                      }`}
+                    >
+                      <Smartphone className="h-7 w-7 text-sky-400" />
+                    </div>
+                    <span className="font-mono-num mt-0.5 text-[11px] font-bold text-white drop-shadow">
+                      1
+                    </span>
+                  </button>
+                );
+              }
+
+              const carried = carriedList[slotIdx - 1];
+              const item = carried ? ITEMS[carried[0]] : undefined;
+              const qty = carried ? carried[1] : 0;
+
+              return (
+                <button
+                  key={slotIdx}
+                  onClick={() => {
+                    setSelectedSlot(slotIdx);
+                    if (item) {
+                      setTabletTab('inventory');
+                      setTabletOpen(true);
+                    }
+                  }}
+                  title={item ? `${item.name} (${qty}x)` : `Leerer Slot ${slotIdx + 1}`}
+                  className="group flex flex-col items-center"
+                >
+                  <div
+                    className={`relative flex h-14 w-14 items-center justify-center rounded-lg border-2 bg-zinc-950/75 shadow-lg transition-colors ${
+                      isSelected ? 'border-white bg-zinc-900/88' : 'border-white/20 hover:border-white/45'
+                    }`}
+                  >
+                    {item && <HotbarItemIcon itemId={item.id} color={item.color} />}
+                    {qty > 0 && (
+                      <span className="font-mono-num absolute bottom-0.5 right-1 text-[11px] font-bold text-white drop-shadow">
+                        {qty}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-mono-num mt-0.5 text-[11px] font-bold text-zinc-200 drop-shadow">
+                    {slotIdx + 1}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ) : (
+        <button
+          onClick={() => setHudVisible(true)}
+          className="fixed bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-300 hover:text-white"
+        >
+          HUD einblenden (H)
+        </button>
+      )}
+
+      {/* Keybind Hints */}
+      {hudVisible && (
+        <div className="fixed bottom-4 right-4 z-20 flex flex-col items-start gap-1.5 text-xs font-medium text-zinc-100">
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num flex h-5 min-w-5 items-center justify-center rounded bg-zinc-900/90 px-1.5 text-[11px] font-bold text-white ring-1 ring-white/25">
+              E
+            </span>
+            <span className={hud.nearestInteraction ? 'font-bold text-emerald-300' : 'text-zinc-200'}>
+              Interagieren
+            </span>
+          </div>
+          {isMultiplayer && (
+            <div className="flex items-center gap-2">
+              <span className="font-mono-num flex h-5 min-w-5 items-center justify-center rounded bg-zinc-900/90 px-1.5 text-[11px] font-bold text-white ring-1 ring-white/25">
+                F
+              </span>
+              <span className="text-zinc-200">Fahrzeug</span>
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num flex h-5 min-w-5 items-center justify-center rounded bg-zinc-900/90 px-1.5 text-[11px] font-bold text-white ring-1 ring-white/25">
+              Tab
+            </span>
+            <span className="text-zinc-200">Karte &amp; Handy</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num flex h-5 min-w-5 items-center justify-center rounded bg-zinc-900/90 px-1.5 text-[11px] font-bold text-white ring-1 ring-white/25">
+              V
+            </span>
+            <span className="text-zinc-200">Kamera</span>
+            <button
+              onClick={() => setHudVisible(false)}
+              className="ml-1 rounded bg-zinc-900/80 p-1 text-zinc-400 hover:text-white"
+              title="HUD ausblenden (H)"
+            >
+              <EyeOff className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Interaction Modal */}
+      {activeInteraction && (
+        <InteractionModal
+          target={activeInteraction}
+          state={gameState}
+          onClose={() => setActiveInteraction(null)}
+          onExecuteDeal={handleExecuteDeal}
+          onBuyWholesale={handleBuyWholesale}
+          onBuyProperty={handleBuyProperty}
+          onStartCraft={handleStartCraft}
+          onTransferItem={handleTransferItem}
+          onHireStaff={handleHireStaff}
+          onLaunderCash={handleLaunderCash}
+          onAtmTransfer={handleAtmTransfer}
+          onDeliverOrder={handleDeliverOrder}
+          onCartelAction={handleCartelAction}
+        />
+      )}
+
+      {/* Simulator Tablet OS */}
+      {tabletOpen && (
+        <SimulatorTablet
+          activeTab={tabletTab}
+          setActiveTab={setTabletTab}
+          state={gameState}
+          playerX={hud.playerX}
+          playerZ={hud.playerZ}
+          playerYaw={hud.playerYaw}
+          currentDistrict={hud.district}
+          minimapEntities={hud.minimapEntities}
+          timeScale={timeScale}
+          setTimeScale={setTimeScale}
+          onClose={() => setTabletOpen(false)}
+          onBuyProperty={handleBuyProperty}
+          onBuyUpgrade={handleBuyUpgrade}
+          onBuyWholesale={handleBuyWholesale}
+          onStartCraft={handleStartCraft}
+          onHireStaff={handleHireStaff}
+          onLaunderCash={handleLaunderCash}
+          onTerritoryCampaign={handleTerritoryCampaign}
+          onManualSave={() => {
+            if (isMultiplayer) {
+              pushToast('Welt wird automatisch auf dem Server gespeichert!', 'success');
+            } else {
+              saveGameToStorage(gameStateRef.current);
+              pushToast('Spielstand lokal gespeichert!', 'success');
+            }
+          }}
+          onResetSave={() => {
+            if (isMultiplayer) {
+              pushToast('Zurücksetzen ist nur über die Welt-Lobby für Admins verfügbar.', 'info');
+              return;
+            }
+            clearSaveStorage();
+            const fresh = createInitialGameState();
+            gameStateRef.current = fresh;
+            setGameState(fresh);
+            teleportTargetRef.current = { x: -13, z: -39.6 };
+            setTabletOpen(false);
+            pushToast('Neues Imperium gestartet.', 'info');
+          }}
+          onToggleSound={() => {
+            setGameState((prev) => {
+              const nextSound = !prev.soundEnabled;
+              soundEngine.setEnabled(nextSound);
+              return { ...prev, soundEnabled: nextSound };
+            });
+          }}
+          onFastTravel={(x, z) => {
+            const targetDist = getDistrictAt(x, z);
+            if (!gameStateRef.current.territoryControl[targetDist]?.unlocked) {
+              pushToast(`${DISTRICTS[targetDist].name} ist noch gesperrt!`, 'warn');
+              return;
+            }
+            teleportTargetRef.current = { x, z };
+            pushToast(`Schnellreise nach ${DISTRICTS[targetDist].name} abgeschlossen.`, 'info');
+          }}
+        />
+      )}
+
+      {/* In-Game Friends Modal */}
+      {inGameFriendsOpen && isMultiplayer && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+          <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-zinc-700 bg-zinc-900 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-zinc-800 px-6 py-4">
+              <h2 className="font-['Chakra_Petch'] text-lg font-bold text-white">
+                Freunde &amp; Einladungen
+              </h2>
+              <button
+                onClick={() => setInGameFriendsOpen(false)}
+                className="rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-6">
+              <FriendsDrawer
+                friends={friends}
+                incomingRequests={incomingRequests}
+                outgoingRequests={outgoingRequests}
+                worldInvites={worldInvites}
+                activeWorldIdForInvite={activeWorld?.id ?? null}
+                activeWorldNameForInvite={activeWorld?.name ?? null}
+                onRefreshAll={refreshHubData}
+                onJoinWorldById={async (wid) => {
+                  setInGameFriendsOpen(false);
+                  await handleEnterWorld(wid);
+                }}
+                onNotify={pushToast}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Player-to-Player Trade Modal */}
+      {(tradeTarget || incomingTrade) && (
+        <PlayerTradeModal
+          targetPlayer={tradeTarget}
+          myCash={gameState.cash}
+          myBackpack={gameState.backpack}
+          incomingTrade={incomingTrade}
+          onClose={() => setTradeTarget(null)}
+          onSendOffer={(payload) => multiplayerClient.sendTradeOffer(payload)}
+          onRespondIncoming={(tradeId, accept) => {
+            multiplayerClient.respondTradeOffer(tradeId, accept);
+            setIncomingTrade(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}

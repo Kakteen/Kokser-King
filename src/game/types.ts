@@ -1,0 +1,303 @@
+export type DistrictId =
+  | 'downtown'
+  | 'vorstadt'
+  | 'westside'
+  | 'hafen'
+  | 'industrie'
+  | 'geschaeftsviertel'
+  | 'luxusviertel'
+  | 'benzie_viertel';
+
+export type FactionId = 'player' | 'benzie' | 'westside_crew' | 'dock_syndicate' | 'neutral';
+
+export interface FactionInfo {
+  id: FactionId;
+  name: string;
+  shortName: string;
+  color: string;
+  leader: string;
+  description: string;
+  specialty: string;
+}
+
+export interface DistrictUnlockRequirement {
+  type: 'starter' | 'level' | 'mission' | 'cash_earned' | 'story_and_rep' | 'story_and_level';
+  minLevel?: number;
+  requiredMissionId?: string;
+  requiredCashEarned?: number;
+  requiredBenzieRep?: number;
+  requiredStoryChapter?: number;
+  summaryText: string;
+}
+
+export interface DistrictInfo {
+  id: DistrictId;
+  name: string;
+  subtitle: string;
+  color: string;
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  spawnPos: { x: number; z: number };
+  priceMultiplier: number;
+  policeDensity: number;
+  initialOwner: FactionId;
+  rewardText: string;
+  unlockRequirement: DistrictUnlockRequirement;
+}
+
+export interface TerritoryControlState {
+  unlocked: boolean;
+  influences: Record<'player' | 'benzie' | 'westside_crew' | 'dock_syndicate', number>;
+  dominantFaction: FactionId;
+  activeEvent: string;
+}
+
+export type ItemCategory = 'raw' | 'product' | 'supply';
+
+export interface GameItem {
+  id: string;
+  name: string;
+  category: ItemCategory;
+  description: string;
+  buyPrice: number;
+  baseStreetPrice: number;
+  minLevel: number;
+  heatImpact: number;
+  color: string;
+}
+
+export interface ProductionRecipe {
+  id: string;
+  name: string;
+  inputItemId: string;
+  inputQty: number;
+  secondaryItemId?: string;
+  secondaryQty?: number;
+  outputItemId: string;
+  outputQty: number;
+  durationSec: number;
+  xpReward: number;
+  minLevel: number;
+}
+
+export interface ActiveBatch {
+  id: string;
+  recipeId: string;
+  propertyId: string;
+  startedAt: number;
+  durationSec: number;
+  outputItemId: string;
+  outputQty: number;
+  xpReward: number;
+}
+
+export interface PropertyDef {
+  id: string;
+  name: string;
+  district: DistrictId;
+  type: 'hideout' | 'shop' | 'laundry' | 'warehouse' | 'club' | 'factory';
+  price: number;
+  minLevel: number;
+  description: string;
+  storageCapacity: number;
+  workbenches: number;
+  dailyIncome: number;
+  dailyLaunderCap: number;
+  maxStaff: number;
+  doorPos: { x: number; z: number };
+  buildingSize: { w: number; d: number; h: number };
+  buildingCenter: { x: number; z: number };
+  accentColor: string;
+}
+
+export interface OwnedPropertyState {
+  id: string;
+  owned: boolean;
+  staffDealers: number;
+  staffChemists: number;
+  launderedToday: number;
+  storedItems: Record<string, number>;
+}
+
+export interface UpgradeDef {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  maxRank: number;
+  minLevel: number;
+  effectLabel: string;
+}
+
+export interface ScheduleSlot {
+  startHour: number;
+  endHour: number;
+  x: number;
+  z: number;
+  activity: string;
+}
+
+export interface NpcCustomerDef {
+  id: string;
+  name: string;
+  role: string;
+  district: DistrictId;
+  preferredItemId: string;
+  secondaryItemId: string;
+  budgetMultiplier: number;
+  loyalty: number;
+  shirtColor: string;
+  pantsColor: string;
+  hairColor: string;
+  schedule: ScheduleSlot[];
+}
+
+export interface CartelNpcDef {
+  id: string;
+  name: string;
+  role: string;
+  faction: FactionId;
+  district: DistrictId;
+  pos: { x: number; z: number };
+  dialogIntro: string;
+  isBoss?: boolean;
+  coatColor: string;
+  tieColor: string;
+}
+
+export interface SupplierDef {
+  id: string;
+  name: string;
+  alias: string;
+  district: DistrictId;
+  pos: { x: number; z: number };
+  itemIds: string[];
+  shirtColor: string;
+  hatColor: string;
+}
+
+export interface DynamicOrder {
+  id: string;
+  npcId: string;
+  npcName: string;
+  district: DistrictId;
+  itemId: string;
+  quantity: number;
+  offerTotal: number;
+  expiresAtDayTime: number;
+  pickupX: number;
+  pickupZ: number;
+}
+
+export interface MissionDef {
+  id: string;
+  title: string;
+  description: string;
+  district?: DistrictId;
+  targetType:
+    | 'buy_raw'
+    | 'craft_batch'
+    | 'sell_deals'
+    | 'earn_cash'
+    | 'buy_property'
+    | 'launder_cash'
+    | 'reach_level'
+    | 'hire_staff'
+    | 'benzie_rep'
+    | 'unlock_districts'
+    | 'control_districts';
+  targetValue: number;
+  rewardCash: number;
+  rewardXp: number;
+}
+
+export interface BenzieStoryChapter {
+  chapter: number;
+  title: string;
+  description: string;
+  objectiveLabel: string;
+  checkType: 'talk_rico' | 'deals_count' | 'earn_cash' | 'benzie_rep' | 'unlock_benzie' | 'control_3';
+  targetValue: number;
+  rewardCash: number;
+  rewardRep: number;
+  rewardXp: number;
+}
+
+export interface InteractionTarget {
+  kind: 'npc' | 'supplier' | 'property' | 'atm' | 'order_drop' | 'cartel_npc';
+  id: string;
+  label: string;
+  sublabel: string;
+  x: number;
+  z: number;
+  distance: number;
+}
+
+export interface GameStats {
+  rawBought: number;
+  batchesCrafted: number;
+  dealsCompleted: number;
+  totalCashEarned: number;
+  totalLaundered: number;
+  timesArrested: number;
+  cartelTasksCompleted: number;
+  talkedToBenzie: boolean;
+}
+
+export interface GameState {
+  cash: number;
+  bank: number;
+  xp: number;
+  level: number;
+  day: number;
+  timeOfDay: number;
+  heat: number;
+  wantedStars: number;
+  stamina: number;
+  backpack: Record<string, number>;
+  upgrades: Record<string, number>;
+  properties: Record<string, OwnedPropertyState>;
+  activeBatches: ActiveBatch[];
+  orders: DynamicOrder[];
+  completedMissionIds: string[];
+  activeMissionIndex: number;
+  // Benzie Cartel & Territory System
+  benzieRep: number; // -100 .. 100
+  benzieStoryChapter: number; // 1 .. 6+
+  completedStoryChapters: number[];
+  factionRelations: Record<FactionId, number>;
+  territoryControl: Record<DistrictId, TerritoryControlState>;
+  stats: GameStats;
+  marketMultiplier: Record<string, number>;
+  npcLoyalty: Record<string, number>;
+  npcLastDealTime: Record<string, number>;
+  soundEnabled: boolean;
+  lastSavedAt: number;
+}
+
+export interface MinimapEntity {
+  x: number;
+  z: number;
+  type: 'npc' | 'police' | 'supplier' | 'property' | 'order' | 'atm' | 'cartel' | 'player_other' | 'vehicle';
+  label?: string;
+  owned?: boolean;
+  chasing?: boolean;
+  investigating?: boolean;
+  yaw?: number;
+}
+
+export interface RuntimeHudSnapshot {
+  playerX: number;
+  playerZ: number;
+  playerYaw: number;
+  district: DistrictId;
+  pointerLocked: boolean;
+  cameraMode: 'third' | 'first';
+  nearestInteraction: InteractionTarget | null;
+  policeAlerted: boolean;
+  policeState: 'patrol' | 'investigate' | 'chase';
+  spottedByPolice: boolean;
+  suspicionLevel: number;
+  chasingCount: number;
+  minimapEntities: MinimapEntity[];
+  fps: number;
+}
