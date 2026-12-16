@@ -14,7 +14,10 @@ import {
   Skull,
   Lock,
   Unlock,
+  Home,
+  MapPin,
 } from 'lucide-react';
+import { HOUSES } from '../game/housesData';
 import {
   BENZIE_STORY_CHAPTERS,
   DISTRICTS,
@@ -40,6 +43,7 @@ import {
   getOwnedPropertyTotalIncome,
   getStoryChapterProgress,
   getUnlockedDistrictCount,
+  isDistrictBusinessUnlocked,
 } from '../game/gameLogic';
 import { DistrictId, FactionId, GameState, MinimapEntity } from '../game/types';
 import { CityMapPanel } from './CityMapPanel';
@@ -65,10 +69,13 @@ interface SimulatorTabletProps {
   onHireStaff: (propertyId: string, role: 'dealer' | 'chemist') => void;
   onLaunderCash: (propertyId: string, amount: number) => void;
   onTerritoryCampaign: (districtId: DistrictId, mode: 'player' | 'benzie') => void;
+  onStartDistrictQuest: (districtId: DistrictId) => void;
+  onDefeatDistrictBenzie: (districtId: DistrictId) => void;
   onManualSave: () => void;
   onResetSave: () => void;
   onToggleSound: () => void;
   onFastTravel: (x: number, z: number) => void;
+  onOpenHouseModal?: (houseId: string) => void;
 }
 
 export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
@@ -90,10 +97,13 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
   onHireStaff,
   onLaunderCash,
   onTerritoryCampaign,
+  onStartDistrictQuest,
+  onDefeatDistrictBenzie,
   onManualSave,
   onResetSave,
   onToggleSound,
   onFastTravel,
+  onOpenHouseModal,
 }) => {
   const backpackUsed = getBackpackCount(state.backpack);
   const backpackCap = getBackpackCapacity(state);
@@ -103,15 +113,19 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
   const tabs: { id: TabletTab; label: string; icon: React.ReactNode }[] = [
     { id: 'orders', label: 'Aufträge & NPCs', icon: <ClipboardList className="h-4 w-4" /> },
     { id: 'factions', label: 'Benzie-Kartell & Gebiete', icon: <Skull className="h-4 w-4" /> },
-    { id: 'empire', label: 'Geschäfte', icon: <Briefcase className="h-4 w-4" /> },
+    { id: 'empire', label: 'Häuser & Geschäfte', icon: <Briefcase className="h-4 w-4" /> },
     { id: 'inventory', label: 'Produktion & Lager', icon: <Package className="h-4 w-4" /> },
     { id: 'shop', label: 'Shop & Upgrades', icon: <ShoppingBag className="h-4 w-4" /> },
     { id: 'map', label: 'Stadtkarte & System', icon: <MapIcon className="h-4 w-4" /> },
   ];
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
-      <div className="flex h-[84vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 shadow-2xl">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-3 sm:p-4">
+      <div
+        className={`flex w-full flex-col overflow-hidden rounded-xl border border-zinc-700 bg-zinc-950 text-zinc-100 shadow-2xl transition-all ${
+          activeTab === 'map' ? 'h-[90vh] max-w-7xl' : 'h-[84vh] max-w-5xl'
+        }`}
+      >
         {/* Top Tablet Bar */}
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-800 bg-zinc-900 px-5 py-3">
           <div className="flex items-center gap-4">
@@ -441,8 +455,11 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                           {prog.unlocked ? (
                             <Unlock className="h-3.5 w-3.5 text-emerald-400" />
                           ) : (
-                            <Lock className="h-3.5 w-3.5 text-red-400" />
+                            <Lock className="h-3.5 w-3.5 text-amber-400" />
                           )}
+                        </div>
+                        <div className="text-[11px] text-red-300/90">
+                          {prog.questDef.benzieFactionName} · Boss: {prog.questDef.bossName}
                         </div>
                         <div
                           className={`text-[11px] font-medium ${
@@ -457,6 +474,26 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                             style={{ width: `${prog.progressPct}%` }}
                           />
                         </div>
+                        {!prog.unlocked && (
+                          <div className="pt-0.5">
+                            {!prog.questStarted ? (
+                              <button
+                                onClick={() => onStartDistrictQuest(id)}
+                                className="w-full rounded bg-amber-600 px-2 py-1 text-[11px] font-semibold text-white whitespace-nowrap hover:bg-amber-500"
+                              >
+                                Quest starten
+                              </button>
+                            ) : (
+                              <button
+                                disabled={!prog.canChallengeBoss || state.cash < prog.questDef.bossCombatCost}
+                                onClick={() => onDefeatDistrictBenzie(id)}
+                                className="w-full rounded bg-red-600 px-2 py-1 text-[11px] font-semibold text-white whitespace-nowrap hover:bg-red-500 disabled:opacity-40"
+                              >
+                                {prog.questDef.bossName} besiegen (${prog.questDef.bossCombatCost})
+                              </button>
+                            )}
+                          </div>
+                        )}
                         <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-400">
                           <span>Kontrolle:</span>
                           <span style={{ color: owner.color }} className="font-semibold">
@@ -471,9 +508,109 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
             </div>
           )}
 
-          {/* TAB 3: BUSINESSES & EMPIRE */}
+          {/* TAB 3: HOUSES & BUSINESSES */}
           {activeTab === 'empire' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
+              {/* Hausverwaltung (All 8 District Houses) */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Home className="h-4 w-4 text-emerald-400" />
+                    <h3 className="font-display text-base font-bold text-white">
+                      Hausverwaltung · Wohnhäuser
+                    </h3>
+                  </div>
+                  <span className="text-xs text-zinc-400">
+                    Im Besitz:{' '}
+                    <strong className="font-mono-num text-emerald-400">
+                      {
+                        HOUSES.filter(
+                          (h) => h.isStarterHouse || Boolean(state.houses?.[h.id]?.owned)
+                        ).length
+                      }{' '}
+                      / {HOUSES.length}
+                    </strong>
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  {HOUSES.map((house) => {
+                    const isStarter = Boolean(house.isStarterHouse);
+                    const houseState = state.houses?.[house.id];
+                    const owned = isStarter || Boolean(houseState?.owned);
+                    const unlocked = isDistrictBusinessUnlocked(state, house.district);
+                    const placedCount = houseState?.furniture?.length ?? 0;
+
+                    return (
+                      <div
+                        key={house.id}
+                        className={`flex flex-col justify-between rounded-lg border p-3.5 space-y-2.5 ${
+                          owned
+                            ? 'border-emerald-600/60 bg-zinc-900'
+                            : 'border-zinc-800 bg-zinc-900/60'
+                        }`}
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <h4 className="font-display truncate text-sm font-bold text-white">
+                                {house.name}
+                              </h4>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                owned
+                                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                  : unlocked
+                                    ? 'bg-amber-500/15 text-amber-300 border border-amber-500/40'
+                                    : 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                              }`}
+                            >
+                              {owned
+                                ? 'Dein Haus'
+                                : unlocked
+                                  ? `Kaufbar · $${house.price.toLocaleString('de-DE')}`
+                                  : `Quest nötig · $${house.price.toLocaleString('de-DE')}`}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            {DISTRICTS[house.district].name} · {house.livingAreaSqm} m² ·{' '}
+                            {house.roomCount} {house.roomCount === 1 ? 'Raum' : 'Räume'} ·{' '}
+                            {house.floors} {house.floors === 1 ? 'Etage' : 'Etagen'}
+                            {owned ? ` · ${placedCount}/${house.maxFurniture} Möbel` : ''}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            onClick={() => {
+                              onFastTravel(house.doorPos.x, house.doorPos.z);
+                              onClose();
+                            }}
+                            className="flex flex-1 items-center justify-center gap-1.5 rounded bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap hover:bg-emerald-500"
+                          >
+                            <MapPin className="h-3.5 w-3.5 shrink-0" />
+                            {isStarter ? 'Zum Zuhause navigieren' : 'Hinreisen'}
+                          </button>
+                          {onOpenHouseModal && (
+                            <button
+                              onClick={() => {
+                                onClose();
+                                onOpenHouseModal(house.id);
+                              }}
+                              className="flex flex-1 items-center justify-center gap-1.5 rounded border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-semibold text-zinc-100 whitespace-nowrap hover:bg-zinc-700"
+                            >
+                              <Home className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              {owned ? 'Verwalten & Betreten' : '3D-Vorschau & Kauf'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border border-zinc-800 bg-zinc-900 p-4 text-xs">
                 <div>
                   <span className="text-zinc-400">Passiver Geschäftsumsatz pro Tag:</span>{' '}
@@ -497,7 +634,7 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                 {PROPERTIES.map((prop) => {
                   const ownedState = state.properties[prop.id];
                   const owned = ownedState?.owned;
-                  const districtUnlocked = Boolean(state.territoryControl[prop.district]?.unlocked);
+                  const districtUnlocked = isDistrictBusinessUnlocked(state, prop.district);
                   const canAfford = districtUnlocked && state.bank >= prop.price && state.level >= prop.minLevel;
                   return (
                     <div
@@ -545,7 +682,7 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                           className="w-full rounded bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
                         >
                           {!districtUnlocked
-                            ? `Gebiet ${DISTRICTS[prop.district].name} gesperrt`
+                            ? `Einfluss fehlt in ${DISTRICTS[prop.district].name} (Quest & Benzies)`
                             : state.level < prop.minLevel
                               ? `Freigeschaltet ab Level ${prop.minLevel}`
                               : `Kaufen für $${prop.price.toLocaleString('de-DE')} (Bank)`}
@@ -831,6 +968,9 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                 minimapEntities={minimapEntities}
                 onFastTravel={onFastTravel}
                 onTerritoryCampaign={onTerritoryCampaign}
+                onStartDistrictQuest={onStartDistrictQuest}
+                onDefeatDistrictBenzie={onDefeatDistrictBenzie}
+                onOpenHouseModal={onOpenHouseModal}
                 onCloseTablet={onClose}
               />
 

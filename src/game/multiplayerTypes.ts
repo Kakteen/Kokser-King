@@ -1,10 +1,13 @@
 import type {
   ActiveBatch,
   DistrictId,
+  DistrictQuestProgress,
   DynamicOrder,
   FactionId,
   GameStats,
   OwnedPropertyState,
+  PlacedFurnitureItem,
+  PlayerHouseState,
   TerritoryControlState,
 } from './types.ts';
 
@@ -103,10 +106,20 @@ export interface WorldVehicleState {
   driverName: string | null;
 }
 
+export interface WorldHouseInstance {
+  houseId: string;
+  ownerUserId: string;
+  ownerName: string;
+  furniture: PlacedFurnitureItem[];
+  allowedVisitors: string[];
+  isPublicToWorld: boolean;
+}
+
 export interface SharedWorldState {
   day: number;
   timeOfDay: number;
   properties: Record<string, OwnedPropertyState>;
+  worldHouses: WorldHouseInstance[];
   activeBatches: ActiveBatch[];
   orders: DynamicOrder[];
   completedMissionIds: string[];
@@ -142,6 +155,9 @@ export interface PlayerWorldState {
   stamina: number;
   backpack: Record<string, number>;
   upgrades: Record<string, number>;
+  districtQuests: Record<DistrictId, DistrictQuestProgress>;
+  houses: Record<string, PlayerHouseState>;
+  houseSession: { houseId: string; ownerUserId: string } | null;
   vehicleId: string | null;
 }
 
@@ -158,6 +174,7 @@ export interface RemotePlayerPresence {
   level: number;
   wantedStars: number;
   vehicleId: string | null;
+  houseSession: { houseId: string; ownerUserId: string } | null;
   moving: boolean;
 }
 
@@ -197,7 +214,7 @@ export interface WorldLobbySnapshot {
 
 export type WorldActionPayload =
   | { type: 'execute_deal'; npcId: string; itemId: string; qty: number; totalOffer: number }
-  | { type: 'buy_wholesale'; itemId: string; qty: number; surcharge: number }
+  | { type: 'buy_wholesale'; itemId: string; qty: number; surcharge: number; supplierId?: string }
   | { type: 'buy_property'; propertyId: string }
   | { type: 'start_craft'; propertyId: string; recipeId: string }
   | { type: 'transfer_item'; propertyId: string; itemId: string; qty: number; toStorage: boolean }
@@ -208,10 +225,22 @@ export type WorldActionPayload =
   | { type: 'buy_upgrade'; upgradeId: string }
   | { type: 'cartel_action'; npcId: string; action: 'talk' | 'tribute' | 'deliver_pack' }
   | { type: 'territory_campaign'; districtId: DistrictId; mode: 'player' | 'benzie' }
+  | { type: 'start_district_quest'; districtId: DistrictId }
+  | { type: 'defeat_district_benzie'; districtId: DistrictId }
+  | { type: 'visit_district'; districtId: DistrictId }
   | { type: 'arrest' }
   | { type: 'police_spotted'; heatGain: number; reason: string }
   | { type: 'pursuit_escaped' }
   | { type: 'heat_decay'; newHeat: number }
   | { type: 'execute_mix'; ingredientIds: string[] }
+  | { type: 'buy_house'; houseId: string }
+  | { type: 'place_furniture'; houseId: string; itemId: string; x: number; y: number; z: number; rotY: number; floor: number }
+  | { type: 'move_furniture'; houseId: string; instanceId: string; x: number; y: number; z: number; rotY: number; floor: number }
+  | { type: 'remove_furniture'; houseId: string; instanceId: string }
+  | { type: 'plant_house_pot'; houseId: string; ownerUserId: string; instanceId: string; seedId: string }
+  | { type: 'harvest_house_pot'; houseId: string; ownerUserId: string; instanceId: string }
+  | { type: 'set_house_visit_permission'; houseId: string; targetUserId?: string; allowed?: boolean; isPublicToWorld?: boolean }
+  | { type: 'enter_house'; houseId: string; ownerUserId: string }
+  | { type: 'leave_house' }
   | { type: 'cheat_command'; command: 'give_cash' | 'unlock_all' | 'clear_heat' | 'add_xp'; amount?: number };
 

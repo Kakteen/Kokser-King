@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ROADS } from '../game/cityLayout';
+import { ALL_BUILDINGS, ROADS } from '../game/cityLayout';
 import { DISTRICTS, DISTRICT_ORDER, FACTIONS, WORLD_HALF_SIZE } from '../game/gameData';
 import { DistrictId, MinimapEntity, TerritoryControlState } from '../game/types';
 
@@ -11,6 +11,13 @@ interface MinimapProps {
   territoryControl?: Record<DistrictId, TerritoryControlState>;
   size?: number;
 }
+
+const ROUNDABOUTS: [number, number, string][] = [
+  [-46, -46, '#0284c7'],
+  [46, -46, '#eab308'],
+  [-190, -46, '#22c55e'],
+  [190, 46, '#0284c7'],
+];
 
 export const Minimap: React.FC<MinimapProps> = ({
   playerX,
@@ -36,8 +43,8 @@ export const Minimap: React.FC<MinimapProps> = ({
 
     ctx.clearRect(0, 0, size, size);
 
-    // City block background
-    ctx.fillStyle = '#18181b';
+    // Sunlit terrain block background
+    ctx.fillStyle = '#25313a';
     ctx.fillRect(0, 0, size, size);
 
     // 8-District Faction / Unlock Tints
@@ -52,22 +59,74 @@ export const Minimap: React.FC<MinimapProps> = ({
 
       if (unlocked) {
         const hex = FACTIONS[owner]?.color ?? d.color;
-        ctx.fillStyle = `${hex}28`;
+        ctx.fillStyle = `${hex}30`;
         ctx.fillRect(topLeft.x, topLeft.y, w, h);
       } else {
-        ctx.fillStyle = 'rgba(9, 9, 11, 0.72)';
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.08)';
         ctx.fillRect(topLeft.x, topLeft.y, w, h);
       }
-      ctx.strokeStyle = unlocked ? 'rgba(255,255,255,0.12)' : 'rgba(239,68,68,0.28)';
+      ctx.strokeStyle = unlocked ? 'rgba(255,255,255,0.16)' : 'rgba(245,158,11,0.35)';
       ctx.lineWidth = 0.75;
       ctx.strokeRect(topLeft.x, topLeft.y, w, h);
     }
 
+    // Winding Hyland River matching CityMapPanel
+    ctx.save();
+    ctx.strokeStyle = '#0ea5e9';
+    ctx.lineWidth = Math.max(2.5, 10 * scale);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    const r0 = toPx(280, -270);
+    const r1 = toPx(140, -140);
+    const r2 = toPx(0, 0);
+    const r3 = toPx(-140, 140);
+    const r4 = toPx(-138, 280);
+    ctx.moveTo(r0.x, r0.y);
+    ctx.quadraticCurveTo(r1.x, r1.y, r2.x, r2.y);
+    ctx.quadraticCurveTo(r3.x, r3.y, r4.x, r4.y);
+    ctx.stroke();
+    ctx.restore();
+
+    // Curved Ocean Waterfront trim on West & South borders
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.48)';
+    ctx.fillRect(0, size - 3.5, size, 3.5);
+    ctx.fillRect(0, 0, 3.5, size);
+
+    // Vorstadt Central Park & Pond
+    const parkTl = toPx(-212, -126);
+    ctx.fillStyle = 'rgba(74, 222, 128, 0.42)';
+    ctx.fillRect(parkTl.x, parkTl.y, 44 * scale, 44 * scale);
+    const pondP = toPx(-190, -104);
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(pondP.x, pondP.y, Math.max(2, 10 * scale), 0, Math.PI * 2);
+    ctx.fill();
+
     // Road Grid
-    ctx.fillStyle = '#52555e';
+    ctx.fillStyle = '#555d69';
     for (const r of ROADS) {
       const topLeft = toPx(r.x - r.w / 2, r.z - r.d / 2);
       ctx.fillRect(topLeft.x, topLeft.y, Math.max(1.5, r.w * scale), Math.max(1.5, r.d * scale));
+    }
+
+    // Roundabouts
+    for (const [rx, rz, col] of ROUNDABOUTS) {
+      const rp = toPx(rx, rz);
+      ctx.fillStyle = '#555d69';
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, Math.max(2.5, 8 * scale), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(rp.x, rp.y, Math.max(1.3, 4 * scale), 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Subtle Building Footprints
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
+    for (const b of ALL_BUILDINGS) {
+      const btl = toPx(b.x - b.w / 2, b.z - b.d / 2);
+      ctx.fillRect(btl.x, btl.y, Math.max(1.5, b.w * scale), Math.max(1.5, b.d * scale));
     }
 
     // Entities
@@ -87,6 +146,24 @@ export const Minimap: React.FC<MinimapProps> = ({
         ctx.lineTo(-3, 3.5);
         ctx.lineTo(-3, -1);
         ctx.lineTo(-4, -1);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      } else if (e.type === 'house') {
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.fillStyle = e.owned ? '#10b981' : e.houseUnlocked ? '#f59e0b' : '#64748b';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(0, -5);
+        ctx.lineTo(4.6, -1.2);
+        ctx.lineTo(3.6, -1.2);
+        ctx.lineTo(3.6, 4);
+        ctx.lineTo(-3.6, 4);
+        ctx.lineTo(-3.6, -1.2);
+        ctx.lineTo(-4.6, -1.2);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();

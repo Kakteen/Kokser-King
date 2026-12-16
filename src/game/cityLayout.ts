@@ -1,4 +1,5 @@
 import { DISTRICTS, PROPERTIES, WORLD_HALF_SIZE, getDistrictAt } from './gameData';
+import { HOUSES } from './housesData';
 import { DistrictId, FactionId } from './types';
 
 export interface CityBuilding {
@@ -307,6 +308,12 @@ export const BUILDING_COLLIDERS: PropCollider[] = [
     maxX: b.x + b.w / 2 + 0.55,
     minZ: b.z - b.d / 2 - 0.55,
     maxZ: b.z + b.d / 2 + 0.55,
+  })),
+  ...HOUSES.map((h) => ({
+    minX: h.buildingCenter.x - h.buildingSize.w / 2 - 0.55,
+    maxX: h.buildingCenter.x + h.buildingSize.w / 2 + 0.55,
+    minZ: h.buildingCenter.z - h.buildingSize.d / 2 - 0.55,
+    maxZ: h.buildingCenter.z + h.buildingSize.d / 2 + 0.55,
   })),
   ...SHIPPING_CONTAINERS.map((c) => {
     const hw = c.rotY === 0 ? 3.2 : 1.5;
@@ -636,40 +643,13 @@ export function resolveCircleCollisions(
 }
 
 export function resolvePlayerMovement(
-  prevX: number,
-  prevZ: number,
+  _prevX: number,
+  _prevZ: number,
   targetX: number,
   targetZ: number,
   radius: number,
-  unlockedMap: Record<DistrictId, boolean>
+  _unlockedMap: Record<DistrictId, boolean>
 ): { x: number; z: number; blockedByDistrict: DistrictId | null } {
   const res = resolveCircleCollisions(targetX, targetZ, radius, WORLD_HALF_SIZE - 2);
-  let nx = res.x;
-  let nz = res.z;
-  let blockedByDistrict: DistrictId | null = null;
-
-  const targetDist = getDistrictAt(nx, nz);
-  if (!unlockedMap[targetDist]) {
-    // Allow sliding along unlocked axis if possible
-    const distXOnly = getDistrictAt(nx, prevZ);
-    const distZOnly = getDistrictAt(prevX, nz);
-    if (unlockedMap[distXOnly] && !unlockedMap[distZOnly]) {
-      nz = prevZ;
-      blockedByDistrict = targetDist;
-    } else if (!unlockedMap[distXOnly] && unlockedMap[distZOnly]) {
-      nx = prevX;
-      blockedByDistrict = targetDist;
-    } else {
-      // Clamp cleanly inside current unlocked district bounds
-      const prevDist = getDistrictAt(prevX, prevZ);
-      if (unlockedMap[prevDist]) {
-        const b = DISTRICTS[prevDist].bounds;
-        nx = Math.max(b.minX + 0.6, Math.min(b.maxX - 0.6, nx));
-        nz = Math.max(b.minZ + 0.6, Math.min(b.maxZ - 0.6, nz));
-        blockedByDistrict = targetDist;
-      }
-    }
-  }
-
-  return { x: nx, z: nz, blockedByDistrict };
+  return { x: res.x, z: res.z, blockedByDistrict: null };
 }

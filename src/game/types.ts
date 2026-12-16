@@ -51,6 +51,44 @@ export interface TerritoryControlState {
   activeEvent: string;
 }
 
+export type DistrictQuestStatus = 'explorable' | 'quest_active' | 'boss_ready' | 'unlocked';
+
+export type DistrictQuestTaskType =
+  | 'deals_count'
+  | 'earn_cash'
+  | 'craft_batch'
+  | 'reach_level'
+  | 'launder_cash'
+  | 'benzie_rep'
+  | 'control_districts';
+
+export interface DistrictQuestDef {
+  districtId: DistrictId;
+  benzieFactionName: string;
+  bossNpcId: string;
+  bossName: string;
+  questTitle: string;
+  questDescription: string;
+  taskLabel: string;
+  taskType: DistrictQuestTaskType;
+  taskTarget: number;
+  bossCombatCost: number;
+  bossMinLevel: number;
+  unlockedFeatures: string[];
+  rewardCash: number;
+  rewardXp: number;
+}
+
+export interface DistrictQuestProgress {
+  status: DistrictQuestStatus;
+  visited: boolean;
+  questStarted: boolean;
+  benzieDefeated: boolean;
+  unlocked: boolean;
+  startedAt?: number;
+  completedAt?: number;
+}
+
 export type ItemCategory = 'raw' | 'product' | 'supply';
 
 export interface GameItem {
@@ -222,8 +260,53 @@ export interface BenzieStoryChapter {
   rewardXp: number;
 }
 
+export interface PlacedFurniturePlant {
+  seedId: string;
+  plantedAt: number;
+  growDurationSec: number;
+  yieldItemId: string;
+  yieldQty: number;
+}
+
+export interface PlacedFurnitureItem {
+  instanceId: string;
+  itemId: string;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
+  floor: number;
+  plant?: PlacedFurniturePlant;
+}
+
+export interface PlayerHouseState {
+  houseId: string;
+  owned: boolean;
+  purchasedAt?: number;
+  furniture: PlacedFurnitureItem[];
+  allowedVisitors: string[];
+  isPublicToWorld?: boolean;
+}
+
+export interface HouseSessionState {
+  houseId: string;
+  ownerUserId: string;
+  ownerName: string;
+  isPreviewOnly?: boolean;
+}
+
 export interface InteractionTarget {
-  kind: 'npc' | 'supplier' | 'property' | 'atm' | 'order_drop' | 'cartel_npc';
+  kind:
+    | 'npc'
+    | 'supplier'
+    | 'property'
+    | 'atm'
+    | 'order_drop'
+    | 'cartel_npc'
+    | 'house'
+    | 'house_exit'
+    | 'house_pot'
+    | 'house_mixer';
   id: string;
   label: string;
   sublabel: string;
@@ -256,6 +339,7 @@ export interface GameState {
   backpack: Record<string, number>;
   upgrades: Record<string, number>;
   properties: Record<string, OwnedPropertyState>;
+  houses: Record<string, PlayerHouseState>;
   activeBatches: ActiveBatch[];
   orders: DynamicOrder[];
   completedMissionIds: string[];
@@ -266,6 +350,7 @@ export interface GameState {
   completedStoryChapters: number[];
   factionRelations: Record<FactionId, number>;
   territoryControl: Record<DistrictId, TerritoryControlState>;
+  districtQuests: Record<DistrictId, DistrictQuestProgress>;
   stats: GameStats;
   marketMultiplier: Record<string, number>;
   npcLoyalty: Record<string, number>;
@@ -277,9 +362,20 @@ export interface GameState {
 export interface MinimapEntity {
   x: number;
   z: number;
-  type: 'npc' | 'police' | 'supplier' | 'property' | 'order' | 'atm' | 'cartel' | 'player_other' | 'vehicle';
+  type:
+    | 'npc'
+    | 'police'
+    | 'supplier'
+    | 'property'
+    | 'house'
+    | 'order'
+    | 'atm'
+    | 'cartel'
+    | 'player_other'
+    | 'vehicle';
   label?: string;
   owned?: boolean;
+  houseUnlocked?: boolean;
   chasing?: boolean;
   investigating?: boolean;
   yaw?: number;
@@ -300,4 +396,6 @@ export interface RuntimeHudSnapshot {
   chasingCount: number;
   minimapEntities: MinimapEntity[];
   fps: number;
+  houseFloor?: number;
+  houseRoom?: string;
 }

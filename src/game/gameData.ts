@@ -3,6 +3,8 @@ import type {
   CartelNpcDef,
   DistrictId,
   DistrictInfo,
+  DistrictQuestDef,
+  DistrictQuestProgress,
   FactionId,
   FactionInfo,
   GameItem,
@@ -15,6 +17,7 @@ import type {
   TerritoryControlState,
   UpgradeDef,
 } from './types.ts';
+import { createInitialPlayerHouses } from './housesData.ts';
 
 export const WORLD_HALF_SIZE = 280; // Playable 8-district city from -280 to +280 (560m x 560m, 3x area per district)
 
@@ -445,6 +448,50 @@ export const ITEMS: Record<string, GameItem> = {
     heatImpact: 18,
     color: '#22c55e',
   },
+  mix_basic_extract: {
+    id: 'mix_basic_extract',
+    name: 'Standard Extrakt',
+    category: 'product',
+    description: 'Aus deinem Haus-Mixer gewonnene Grundmischung für den schnellen Straßenverkauf.',
+    buyPrice: 0,
+    baseStreetPrice: 115,
+    minLevel: 1,
+    heatImpact: 5,
+    color: '#22c55e',
+  },
+  mix_custom_blend: {
+    id: 'mix_custom_blend',
+    name: 'Custom Syndicate Blend',
+    category: 'product',
+    description: 'Veredelte Hausmischung aus mehreren Strains mit starkem Marktwert.',
+    buyPrice: 0,
+    baseStreetPrice: 360,
+    minLevel: 1,
+    heatImpact: 8,
+    color: '#a855f7',
+  },
+  mix_premium_fusion: {
+    id: 'mix_premium_fusion',
+    name: 'Quantum Premium Fusion',
+    category: 'product',
+    description: 'Hochwertige Spezialmischung mit chemischem Verstärker aus dem Labor-Mixer.',
+    buyPrice: 0,
+    baseStreetPrice: 680,
+    minLevel: 2,
+    heatImpact: 12,
+    color: '#3b82f6',
+  },
+  mix_master_blend: {
+    id: 'mix_master_blend',
+    name: 'Syndikat Meister-Elixier',
+    category: 'product',
+    description: 'Legendäre 4-Zutaten-Meistermischung mit maximaler Straßenrendite.',
+    buyPrice: 0,
+    baseStreetPrice: 1250,
+    minLevel: 3,
+    heatImpact: 16,
+    color: '#eab308',
+  },
 };
 
 export interface MixingResultDef {
@@ -809,7 +856,7 @@ export const SUPPLIERS: SupplierDef[] = [
     alias: 'Downtown-Kurier',
     district: 'downtown',
     pos: { x: -72, z: -86 },
-    itemIds: ['samen_gruen', 'tütchen', 'harz_roh'],
+    itemIds: ['samen_gruen', 'samen_sour_diesel', 'tütchen', 'harz_roh', 'agent_turbo_boost'],
     shirtColor: '#15803d',
     hatColor: '#27272a',
   },
@@ -819,7 +866,7 @@ export const SUPPLIERS: SupplierDef[] = [
     alias: 'Vorstadt-Botaniker',
     district: 'vorstadt',
     pos: { x: -214, z: -88 },
-    itemIds: ['samen_gruen', 'tütchen', 'harz_roh'],
+    itemIds: ['samen_gruen', 'samen_sour_diesel', 'samen_purple_haze', 'tütchen', 'agent_frost_crystal'],
     shirtColor: '#166534',
     hatColor: '#4d7c0f',
   },
@@ -829,7 +876,7 @@ export const SUPPLIERS: SupplierDef[] = [
     alias: 'Westside-Schmuggler',
     district: 'westside',
     pos: { x: -214, z: 136 },
-    itemIds: ['samen_gruen', 'harz_roh', 'tütchen'],
+    itemIds: ['samen_purple_haze', 'samen_white_widow', 'harz_roh', 'tütchen', 'agent_velvet_glow'],
     shirtColor: '#c2410c',
     hatColor: '#f59e0b',
   },
@@ -839,7 +886,7 @@ export const SUPPLIERS: SupplierDef[] = [
     alias: 'Hafen-Großhändler',
     district: 'hafen',
     pos: { x: -72, z: 188 },
-    itemIds: ['samen_gruen', 'tütchen', 'harz_roh'],
+    itemIds: ['samen_white_widow', 'samen_blue_dream', 'tütchen', 'harz_roh', 'agent_neon_flux'],
     shirtColor: '#1e3a8a',
     hatColor: '#f59e0b',
   },
@@ -849,7 +896,7 @@ export const SUPPLIERS: SupplierDef[] = [
     alias: 'Chemie-Vermittler',
     district: 'industrie',
     pos: { x: 24, z: 188 },
-    itemIds: ['harz_roh', 'chem_basis', 'tütchen'],
+    itemIds: ['samen_blue_dream', 'samen_gorilla_glue', 'harz_roh', 'chem_basis', 'agent_royal_amber', 'agent_quantum_dust'],
     shirtColor: '#3f3f46',
     hatColor: '#ef4444',
   },
@@ -1752,6 +1799,213 @@ export function getBackpackCount(backpack: Record<string, number>): number {
   return Object.values(backpack).reduce((sum, n) => sum + (n > 0 ? n : 0), 0);
 }
 
+export const DISTRICT_QUESTS: Record<DistrictId, DistrictQuestDef> = {
+  downtown: {
+    districtId: 'downtown',
+    benzieFactionName: 'Benzie Viper-Zelle (Downtown)',
+    bossNpcId: 'cartel_rico',
+    bossName: 'Rico „Viper“ Benzie',
+    questTitle: 'Revier-Start in Downtown',
+    questDescription:
+      'Dein Startrevier in Downtown ist offen für Straßenhandel. Halte deinen Einfluss gegen die Viper-Zelle.',
+    taskLabel: 'Downtown aktiv nutzen (Startgebiet)',
+    taskType: 'deals_count',
+    taskTarget: 1,
+    bossCombatCost: 0,
+    bossMinLevel: 1,
+    unlockedFeatures: [
+      'Straßendeals & Stammkunden',
+      'Start-Versteck & Werkbank',
+      'SMS-Aufträge in Downtown',
+      'Revierkontrolle beanspruchen',
+    ],
+    rewardCash: 150,
+    rewardXp: 80,
+  },
+  vorstadt: {
+    districtId: 'vorstadt',
+    benzieFactionName: 'Benzie Vorstadt-Syndikat',
+    bossNpcId: 'cartel_marco',
+    bossName: 'Marco „Kralle“ Benzie',
+    questTitle: 'Schatten über der Vorstadt',
+    questDescription:
+      'Erkunde die Vorstadt frei, schließe 2 Straßendeals in deinen aktiven Gebieten ab und schalte Marco „Kralle“ Benzie aus.',
+    taskLabel: 'Mindestens 2 erfolgreiche Deals abschließen',
+    taskType: 'deals_count',
+    taskTarget: 2,
+    bossCombatCost: 220,
+    bossMinLevel: 1,
+    unlockedFeatures: [
+      '4 Vorstadt-Kunden & Hauslieferungen',
+      'Vorstadt-Haus & Labor-Anbindung',
+      'Lokale Geschäfte & Geldwäsche',
+      'Gebietsübernahme (-25% Fahndung)',
+    ],
+    rewardCash: 350,
+    rewardXp: 140,
+  },
+  geschaeftsviertel: {
+    districtId: 'geschaeftsviertel',
+    benzieFactionName: 'Benzie Kontor-Kartell',
+    bossNpcId: 'cartel_elena',
+    bossName: 'Elena „Kontor“ Benzie',
+    questTitle: 'Finanz-Zirkel knacken',
+    questDescription:
+      'Erkunde das Geschäftsviertel, verarbeite 2 Chargen im Labor und besiege Schatzmeisterin Elena „Kontor“ Benzie.',
+    taskLabel: '2 Chargen herstellen & Level 2 erreichen',
+    taskType: 'craft_batch',
+    taskTarget: 2,
+    bossCombatCost: 350,
+    bossMinLevel: 2,
+    unlockedFeatures: [
+      'Manager- & Club-Kunden (+32% Preis)',
+      'Bank & Geldwäsche-Büros',
+      'Lokale Geschäftsimmobilien',
+      'Revierkontrolle (+$600/Tag Tribut)',
+    ],
+    rewardCash: 550,
+    rewardXp: 200,
+  },
+  westside: {
+    districtId: 'westside',
+    benzieFactionName: 'Benzie Westside-Brigade',
+    bossNpcId: 'cartel_hector',
+    bossName: 'Hector „Blei“ Benzie',
+    questTitle: 'Blockade der Westside',
+    questDescription:
+      'Dringe bis in die Westside vor, beweise dich auf Level 2 mit $1.200 Umsatz und besiege Hector „Blei“ Benzie.',
+    taskLabel: '$1.200 Gesamtumsatz erzielen',
+    taskType: 'earn_cash',
+    taskTarget: 1200,
+    bossCombatCost: 420,
+    bossMinLevel: 2,
+    unlockedFeatures: [
+      'Westside-Straßenkunden & Kuriere',
+      'Westside-Lager & Verstecke kaufen',
+      'Gebietskämpfe gegen Westside Locos',
+      'Revierkontrolle (+$350/Tag Tribut)',
+    ],
+    rewardCash: 650,
+    rewardXp: 240,
+  },
+  hafen: {
+    districtId: 'hafen',
+    benzieFactionName: 'Benzie Hafen-Kommando',
+    bossNpcId: 'cartel_silvio',
+    bossName: 'Silvio „Zoll“ Benzie',
+    questTitle: 'Zollbruch am Süd-Kai',
+    questDescription:
+      'Besuche die Docks, verdiene $2.000 Umsatz und entmachte Hafen-Kontrolleur Silvio „Zoll“ Benzie, um Lieferanten & Kai zu öffnen.',
+    taskLabel: '$2.000 Gesamtumsatz erzielen',
+    taskType: 'earn_cash',
+    taskTarget: 2000,
+    bossCombatCost: 500,
+    bossMinLevel: 2,
+    unlockedFeatures: [
+      'Hafen-Lieferant „Kaptain Kai“ freischalten',
+      'Container-Lagerhallen & Docks kaufen',
+      'Hafen-Kunden & Großbestellungen',
+      'Revierkontrolle (+$400/Tag Tribut)',
+    ],
+    rewardCash: 800,
+    rewardXp: 280,
+  },
+  industrie: {
+    districtId: 'industrie',
+    benzieFactionName: 'Benzie Chemie-Kartell',
+    bossNpcId: 'cartel_tarek',
+    bossName: 'Tarek „Hammer“ Benzie',
+    questTitle: 'Übernahme der Chemie-Anlagen',
+    questDescription:
+      'Infiltriere das Industriegebiet, stelle 5 Produktions-Chargen her und schalte Captain Tarek „Hammer“ Benzie aus.',
+    taskLabel: '5 Chargen produzieren & Level 3 erreichen',
+    taskType: 'craft_batch',
+    taskTarget: 5,
+    bossCombatCost: 700,
+    bossMinLevel: 3,
+    unlockedFeatures: [
+      'Chemie-Lieferant „Dr. Viktor Kroll“ freischalten',
+      'Großlabore & Industriefabriken kaufen',
+      'Industrie-Kunden & Chemie-Deals',
+      'Revierkontrolle (+$550/Tag Tribut)',
+    ],
+    rewardCash: 1050,
+    rewardXp: 340,
+  },
+  luxusviertel: {
+    districtId: 'luxusviertel',
+    benzieFactionName: 'Benzie VIP-Zirkel',
+    bossNpcId: 'cartel_valeria',
+    bossName: 'Valeria „Saphir“ Benzie',
+    questTitle: 'Zugang zur VIP-Promenade',
+    questDescription:
+      'Erkunde die Villen des Luxusviertels, wasche $1.500 Schwarzgeld und besiege VIP-Vermittlerin Valeria „Saphir“ Benzie.',
+    taskLabel: '$1.500 Geldwäsche & Level 4 erreichen',
+    taskType: 'launder_cash',
+    taskTarget: 1500,
+    bossCombatCost: 950,
+    bossMinLevel: 4,
+    unlockedFeatures: [
+      'High-Society VIP-Kunden (+65% Preis)',
+      'Penthouse-Lounges & Luxusvillen kaufen',
+      'Maximale Geldwäsche-Limits',
+      'Revierkontrolle (+$1.250/Tag Tribut)',
+    ],
+    rewardCash: 1500,
+    rewardXp: 440,
+  },
+  benzie_viertel: {
+    districtId: 'benzie_viertel',
+    benzieFactionName: 'Benzie Hauptkartell (Don Mateo)',
+    bossNpcId: 'cartel_don',
+    bossName: 'Don Mateo Benzie',
+    questTitle: 'Fall des Benzie-Imperiums',
+    questDescription:
+      'Betritt die Festung im Südosten, kontrolliere mindestens 2 Stadtteile auf Level 4 und besiege Don Mateo Benzie persönlich.',
+    taskLabel: '2 Gebiete kontrollieren & Level 4 erreichen',
+    taskType: 'control_districts',
+    taskTarget: 2,
+    bossCombatCost: 1400,
+    bossMinLevel: 4,
+    unlockedFeatures: [
+      'Kartell-Casino & HQ-Immobilien kaufen',
+      'Kartell-VIP-Kunden im Stammgebiet',
+      'Volle Vorherrschaft im Benzie-Viertel',
+      'Revierkontrolle (+$900/Tag Kartell-Dividende)',
+    ],
+    rewardCash: 2500,
+    rewardXp: 700,
+  },
+};
+
+export function createInitialDistrictQuests(
+  preset: 'neu' | 'erweitert' | 'voll' = 'neu'
+): Record<DistrictId, DistrictQuestProgress> {
+  const unlockedSet = new Set<DistrictId>(['downtown']);
+  if (preset === 'erweitert') {
+    unlockedSet.add('vorstadt');
+    unlockedSet.add('geschaeftsviertel');
+    unlockedSet.add('hafen');
+  } else if (preset === 'voll') {
+    for (const id of DISTRICT_ORDER) {
+      unlockedSet.add(id);
+    }
+  }
+
+  const out = {} as Record<DistrictId, DistrictQuestProgress>;
+  for (const id of DISTRICT_ORDER) {
+    const isUnlocked = unlockedSet.has(id);
+    out[id] = {
+      status: isUnlocked ? 'unlocked' : 'explorable',
+      visited: id === 'downtown' || isUnlocked,
+      questStarted: isUnlocked,
+      benzieDefeated: isUnlocked,
+      unlocked: isUnlocked,
+    };
+  }
+  return out;
+}
+
 export function createInitialTerritoryControl(): Record<DistrictId, TerritoryControlState> {
   return {
     downtown: {
@@ -1834,6 +2088,7 @@ export function createInitialGameState(): GameState {
     },
     upgrades: {},
     properties,
+    houses: createInitialPlayerHouses(),
     activeBatches: [],
     orders: [
       {
@@ -1862,6 +2117,7 @@ export function createInitialGameState(): GameState {
       neutral: 0,
     },
     territoryControl: createInitialTerritoryControl(),
+    districtQuests: createInitialDistrictQuests('neu'),
     stats: {
       rawBought: 0,
       batchesCrafted: 0,

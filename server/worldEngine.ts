@@ -2,31 +2,48 @@ import crypto from 'node:crypto';
 import {
   CARTEL_NPCS,
   DISTRICTS,
+  DISTRICT_ORDER,
   FACTIONS,
   ITEMS,
   NPC_CUSTOMERS,
   PROPERTIES,
   RECIPES,
+  SUPPLIERS,
   UPGRADES,
+  WORLD_HALF_SIZE,
+  computeMixingResult,
+  createInitialDistrictQuests,
   createInitialGameState,
   getBackpackCapacity,
   getBackpackCount,
+  getDistrictAt,
   getRankTitle,
-  computeMixingResult,
 } from '../src/game/gameData.ts';
 import {
   addItemToBackpack,
   awardXp,
   computeDealAcceptance,
+  defeatDistrictBenzie,
   evaluateBenzieStory,
+  evaluateDistrictQuests,
   evaluateDistrictUnlocks,
   evaluateMissions,
   generateDynamicOrder,
+  getDistrictNoInfluenceMessage,
   getOwnedPropertyTotalIncome,
+  isDistrictBusinessUnlocked,
   removeItemFromBackpack,
   shiftDistrictInfluence,
+  startDistrictQuest,
 } from '../src/game/gameLogic.ts';
-import type { DistrictId, GameState } from '../src/game/types.ts';
+import {
+  FURNITURE_CATALOG,
+  HOUSE_BY_ID,
+  SEED_GROW_CONFIG,
+  clampInsideHouse,
+  createInitialPlayerHouses,
+} from '../src/game/housesData.ts';
+import type { DistrictId, GameState, PlacedFurnitureItem, PlayerHouseState, TerritoryControlState } from '../src/game/types.ts';
 import type {
   ChatMessageEntry,
   PlayerWorldState,
@@ -45,6 +62,8 @@ import {
   insertWorldChat,
   loadOrCreatePlayerWorldState,
   loadSharedWorldState,
+  loadWorldHouses,
+  mergePlayerHouses,
   savePlayerWorldState,
   saveSharedWorldState,
 } from './db.ts';
@@ -54,6 +73,7 @@ export type { WorldActionPayload };
 export interface RoomBroadcastCallbacks {
   emitWorldSnapshot: (worldId: string, shared: SharedWorldState, players: Map<string, PlayerWorldState>) => void;
   emitPlayerSync: (worldId: string, userId: string, player: PlayerWorldState) => void;
+  emitPresenceUpdated?: (worldId: string) => void;
   emitToastToUser: (worldId: string, userId: string, text: string, tone: 'success' | 'warn' | 'info') => void;
   emitToastToRoom: (worldId: string, text: string, tone: 'success' | 'warn' | 'info') => void;
   emitSuspiciousPulse: (worldId: string, userId: string, severity: number, label: string) => void;
@@ -75,6 +95,18 @@ export interface ActiveWorldRoom {
 }
 
 export function composeGameState(shared: SharedWorldState, player: PlayerWorldState): GameState {
+  const playerQuests = player.districtQuests ?? createInitialDistrictQuests('neu');
+  const perPlayerTerritory = {} as Record<DistrictId, TerritoryControlState>;
+  for (const id of DISTRICT_ORDER) {
+    const tc = shared.territoryControl[id];
+    const unlocked =
+      id === 'downtown' || Boolean(playerQuests[id]?.unlocked && playerQuests[id]?.benzieDefeated);
+    perPlayerTerritory[id] = {
+      ...tc,
+      unlocked,
+    };
+  }
+
   return {
     cash: player.cash,
     bank: player.bank,
@@ -96,7 +128,9 @@ export function composeGameState(shared: SharedWorldState, player: PlayerWorldSt
     benzieStoryChapter: shared.benzieStoryChapter,
     completedStoryChapters: shared.completedStoryChapters,
     factionRelations: shared.factionRelations,
-    territoryControl: shared.territoryControl,
+    territoryControl: perPlayerTerritory,
+    districtQuests: playerQuests,
+    houses: player.houses ?? createInitialPlayerHouses(),
     stats: shared.stats,
     marketMultiplier: shared.marketMultiplier,
     npcLoyalty: shared.npcLoyalty,
@@ -136,13 +170,6 @@ function applyEvaluations(
 
     const unlockRes = evaluateDistrictUnlocks(current);
     current = unlockRes.next;
-    for (const did of unlockRes.unlockedNow) {
-      callbacks.emitToastToRoom(
-        room.worldId,
-        `Neues Gebiet freigeschaltet: ${DISTRICTS[did].name}!`,
-        'success'
-      );
-    }
   }
 
   if (current.level > player.level) {
@@ -161,6 +188,16 @@ function writeBackGameState(
   player: PlayerWorldState,
   next: GameState
 ): void {
+  // Keep room.shared.territoryControl[id].unlocked independent of individual player unlocks
+  const nextSharedControl = {} as Record<DistrictId, TerritoryControlState>;
+  for (const id of DISTRICT_ORDER) {
+    const prevUnlocked = room.shared.territoryControl[id]?.unlocked ?? (id === 'downtown');
+    nextSharedControl[id] = {
+      ...next.territoryControl[id],
+      unlocked: prevUnlocked,
+    };
+  }
+
   room.shared = {
     ...room.shared,
     day: next.day,
@@ -174,7 +211,7 @@ function writeBackGameState(
     benzieStoryChapter: next.benzieStoryChapter,
     completedStoryChapters: next.completedStoryChapters,
     factionRelations: next.factionRelations,
-    territoryControl: next.territoryControl,
+    territoryControl: nextSharedControl,
     marketMultiplier: next.marketMultiplier,
     npcLoyalty: next.npcLoyalty,
     npcLastDealTime: next.npcLastDealTime,
@@ -190,6 +227,8 @@ function writeBackGameState(
   player.stamina = Math.max(0, Math.min(100, next.stamina));
   player.backpack = next.backpack;
   player.upgrades = next.upgrades;
+  player.districtQuests = next.districtQuests;
+  player.houses = next.houses;
 }
 
 export class WorldEngine {
@@ -285,8 +324,11 @@ export class WorldEngine {
     player.role = getMemberRole(worldId, user.id) ?? player.role;
     player.displayName = user.displayName;
     player.avatarColor = user.avatarColor;
+    player.houseSession = null;
+    player.houses = mergePlayerHouses(player.houses);
     room.players.set(user.id, player);
     room.movingFlags.set(user.id, false);
+    room.shared.worldHouses = loadWorldHouses(worldId);
 
     return { room, player };
   }
@@ -304,6 +346,7 @@ export class WorldEngine {
         }
         player.vehicleId = null;
       }
+      player.houseSession = null;
       savePlayerWorldState(worldId, player);
       room.players.delete(userId);
       room.movingFlags.delete(userId);
@@ -332,12 +375,38 @@ export class WorldEngine {
     const p = room?.players.get(userId);
     if (!room || !p) return;
 
-    p.x = Math.max(-162, Math.min(162, pos.x));
-    p.y = Math.max(0, Math.min(20, pos.y));
-    p.z = Math.max(-162, Math.min(162, pos.z));
+    if (p.houseSession) {
+      const hDef = HOUSE_BY_ID[p.houseSession.houseId];
+      if (hDef) {
+        const clamped = clampInsideHouse(hDef, pos.x, pos.z, 0.45);
+        p.x = clamped.x;
+        p.z = clamped.z;
+      } else {
+        p.x = pos.x;
+        p.z = pos.z;
+      }
+      p.y = Math.max(0, Math.min(20, pos.y));
+    } else {
+      const bound = WORLD_HALF_SIZE - 2;
+      p.x = Math.max(-bound, Math.min(bound, pos.x));
+      p.y = Math.max(0, Math.min(20, pos.y));
+      p.z = Math.max(-bound, Math.min(bound, pos.z));
+    }
     p.yaw = pos.yaw;
     p.stamina = Math.max(0, Math.min(100, pos.stamina));
     room.movingFlags.set(userId, pos.moving);
+
+    if (!p.houseSession) {
+      const dist = getDistrictAt(p.x, p.z);
+      if (!p.districtQuests?.[dist]?.visited) {
+        const evaluated = evaluateDistrictQuests(composeGameState(room.shared, p), dist);
+        if (evaluated.newlyVisited) {
+          p.districtQuests = evaluated.next.districtQuests;
+          savePlayerWorldState(worldId, p);
+          this.callbacks.emitPlayerSync(worldId, userId, p);
+        }
+      }
+    }
   }
 
   getRemotePresenceList(worldId: string): RemotePlayerPresence[] {
@@ -358,6 +427,7 @@ export class WorldEngine {
         level: p.level,
         wantedStars: p.wantedStars,
         vehicleId: p.vehicleId,
+        houseSession: p.houseSession ?? null,
         moving: Boolean(room.movingFlags.get(p.userId)),
       });
     }
@@ -436,12 +506,23 @@ export class WorldEngine {
     const veh = room.shared.vehicles.find((v) => v.id === vehicleId);
     if (!veh || veh.driverUserId !== userId) return;
 
-    veh.x = Math.max(-158, Math.min(158, x));
-    veh.z = Math.max(-158, Math.min(158, z));
+    const vBound = WORLD_HALF_SIZE - 4;
+    veh.x = Math.max(-vBound, Math.min(vBound, x));
+    veh.z = Math.max(-vBound, Math.min(vBound, z));
     veh.yaw = yaw;
     player.x = veh.x;
     player.z = veh.z;
     player.yaw = yaw;
+
+    const dist = getDistrictAt(veh.x, veh.z);
+    if (!player.districtQuests?.[dist]?.visited) {
+      const evaluated = evaluateDistrictQuests(composeGameState(room.shared, player), dist);
+      if (evaluated.newlyVisited) {
+        player.districtQuests = evaluated.next.districtQuests;
+        savePlayerWorldState(worldId, player);
+        this.callbacks.emitPlayerSync(worldId, userId, player);
+      }
+    }
   }
 
   proposeTrade(
@@ -580,6 +661,16 @@ export class WorldEngine {
       'buy_upgrade',
       'cartel_action',
       'territory_campaign',
+      'start_district_quest',
+      'defeat_district_benzie',
+      'execute_mix',
+      'buy_house',
+      'place_furniture',
+      'move_furniture',
+      'remove_furniture',
+      'plant_house_pot',
+      'harvest_house_pot',
+      'set_house_visit_permission',
       'cheat_command',
     ]);
 
@@ -604,6 +695,10 @@ export class WorldEngine {
         const qty = Math.max(1, Math.floor(action.qty));
         const totalOffer = Math.max(1, Math.floor(action.totalOffer));
         if (!npc || !item) return;
+        if (!isDistrictBusinessUnlocked(gs, npc.district)) {
+          this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(npc.district), 'warn');
+          return;
+        }
         if ((gs.backpack[item.id] ?? 0) < qty) {
           this.callbacks.emitToastToUser(worldId, userId, 'Nicht genug Ware im Rucksack!', 'warn');
           return;
@@ -662,6 +757,13 @@ export class WorldEngine {
       }
 
       case 'buy_wholesale': {
+        if (action.supplierId) {
+          const sup = SUPPLIERS.find((s) => s.id === action.supplierId);
+          if (sup && !isDistrictBusinessUnlocked(gs, sup.district)) {
+            this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(sup.district), 'warn');
+            return;
+          }
+        }
         const item = ITEMS[action.itemId];
         const qty = Math.max(1, Math.floor(action.qty));
         const surcharge = Math.max(0, action.surcharge);
@@ -698,6 +800,10 @@ export class WorldEngine {
       case 'buy_property': {
         const prop = PROPERTIES.find((p) => p.id === action.propertyId);
         if (!prop) return;
+        if (!isDistrictBusinessUnlocked(gs, prop.district)) {
+          this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(prop.district), 'warn');
+          return;
+        }
         if (gs.properties[prop.id]?.owned || gs.bank < prop.price || gs.level < prop.minLevel) {
           this.callbacks.emitToastToUser(worldId, userId, 'Kaufbedingungen nicht erfüllt.', 'warn');
           return;
@@ -922,7 +1028,12 @@ export class WorldEngine {
 
       case 'deliver_order': {
         const ord = gs.orders.find((o) => o.id === action.orderId);
-        if (!ord || (gs.backpack[ord.itemId] ?? 0) < ord.quantity) return;
+        if (!ord) return;
+        if (!isDistrictBusinessUnlocked(gs, ord.district)) {
+          this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(ord.district), 'warn');
+          return;
+        }
+        if ((gs.backpack[ord.itemId] ?? 0) < ord.quantity) return;
         gs = removeItemFromBackpack(gs, ord.itemId, ord.quantity);
         gs = {
           ...gs,
@@ -1027,6 +1138,10 @@ export class WorldEngine {
       }
 
       case 'territory_campaign': {
+        if (!isDistrictBusinessUnlocked(gs, action.districtId)) {
+          this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(action.districtId), 'warn');
+          return;
+        }
         const cost = action.mode === 'player' ? 450 : 300;
         if (gs.cash < cost) {
           this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Bargeld ($${cost} benötigt).`, 'warn');
@@ -1070,10 +1185,60 @@ export class WorldEngine {
         break;
       }
 
+      case 'start_district_quest': {
+        const res = startDistrictQuest(gs, action.districtId);
+        if (!res.ok) {
+          this.callbacks.emitToastToUser(worldId, userId, res.error ?? 'Quest konnte nicht gestartet werden.', 'warn');
+          return;
+        }
+        gs = res.next;
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `Gebietsquest gestartet: ${DISTRICTS[action.districtId].name}!`,
+          'info'
+        );
+        playerDirty = true;
+        break;
+      }
+
+      case 'defeat_district_benzie': {
+        const res = defeatDistrictBenzie(gs, action.districtId);
+        if (!res.ok) {
+          this.callbacks.emitToastToUser(worldId, userId, res.error ?? 'Voraussetzungen nicht erfüllt.', 'warn');
+          return;
+        }
+        gs = res.next;
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `Benzies in ${DISTRICTS[action.districtId].name} besiegt! Dealen & Geschäfte sind hier jetzt für dich freigeschaltet.`,
+          'success'
+        );
+        this.callbacks.emitToastToRoom(
+          worldId,
+          `${player.displayName} hat die Benzies in ${DISTRICTS[action.districtId].name} besiegt!`,
+          'info'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'visit_district': {
+        const visitedRes = evaluateDistrictQuests(gs, action.districtId);
+        if (visitedRes.newlyVisited) {
+          gs = visitedRes.next;
+          playerDirty = true;
+        }
+        break;
+      }
+
       case 'arrest': {
         if (player.vehicleId) {
           this.exitVehicle(worldId, userId, -24, -123);
         }
+        player.houseSession = null;
         const fine = Math.min(gs.cash + gs.bank, 180 + gs.wantedStars * 90);
         let remFine = fine;
         let nextCash = gs.cash;
@@ -1100,6 +1265,7 @@ export class WorldEngine {
         player.x = -24;
         player.z = -123;
         this.callbacks.emitTeleportUser(worldId, userId, -24, -123);
+        this.callbacks.emitPresenceUpdated?.(worldId);
         this.callbacks.emitToastToUser(worldId, userId, 'Von der Polizei geschnappt! Ware beschlagnahmt.', 'warn');
         sharedDirty = true;
         playerDirty = true;
@@ -1136,6 +1302,409 @@ export class WorldEngine {
         break;
       }
 
+      case 'buy_house': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        if (houseDef.isStarterHouse || houses[houseDef.id]?.owned) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Dieses Haus gehört dir bereits.', 'info');
+          return;
+        }
+        if (!isDistrictBusinessUnlocked(gs, houseDef.district)) {
+          this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(houseDef.district), 'warn');
+          return;
+        }
+        if (gs.level < houseDef.minLevel) {
+          this.callbacks.emitToastToUser(worldId, userId, `Benötigt mindestens Level ${houseDef.minLevel}.`, 'warn');
+          return;
+        }
+        const totalFunds = gs.bank + gs.cash;
+        if (totalFunds < houseDef.price) {
+          this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Geld ($${houseDef.price} benötigt).`, 'warn');
+          return;
+        }
+        let nextBank = gs.bank;
+        let nextCash = gs.cash;
+        let remaining = houseDef.price;
+        if (nextBank >= remaining) {
+          nextBank -= remaining;
+        } else {
+          remaining -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - remaining);
+        }
+
+        const existingHouse = houses[houseDef.id] ?? {
+          houseId: houseDef.id,
+          owned: false,
+          furniture: [],
+          allowedVisitors: [],
+          isPublicToWorld: false,
+        };
+        houses[houseDef.id] = {
+          ...existingHouse,
+          owned: true,
+          purchasedAt: Date.now(),
+        };
+        gs = awardXp(
+          {
+            ...gs,
+            bank: nextBank,
+            cash: nextCash,
+            houses,
+          },
+          150
+        ).next;
+        gs = shiftDistrictInfluence(gs, houseDef.district, 'player', 12).next;
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToRoom(
+          worldId,
+          `${player.displayName} hat das Anwesen „${houseDef.name}“ in ${DISTRICTS[houseDef.district].name} gekauft!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'place_furniture': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        const itemDef = FURNITURE_CATALOG[action.itemId];
+        if (!houseDef || !itemDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Du besitzt dieses Haus nicht.', 'warn');
+          return;
+        }
+        if (ph.furniture.length >= houseDef.maxFurniture) {
+          this.callbacks.emitToastToUser(worldId, userId, `Möbel-Limit (${houseDef.maxFurniture}) erreicht.`, 'warn');
+          return;
+        }
+        if (gs.bank + gs.cash < itemDef.price) {
+          this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Geld ($${itemDef.price} benötigt).`, 'warn');
+          return;
+        }
+        let nextBank = gs.bank;
+        let nextCash = gs.cash;
+        let rem = itemDef.price;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.45);
+        const floor = Math.max(0, Math.min(houseDef.floors - 1, Math.round(action.floor)));
+        const placed: PlacedFurnitureItem = {
+          instanceId: `furn_${crypto.randomUUID()}`,
+          itemId: itemDef.id,
+          x: clamped.x,
+          y: floor * houseDef.floorHeight,
+          z: clamped.z,
+          rotY: Number.isFinite(action.rotY) ? action.rotY : 0,
+          floor,
+        };
+        houses[houseDef.id] = {
+          ...ph,
+          furniture: [...ph.furniture, placed],
+        };
+        gs = { ...gs, bank: nextBank, cash: nextCash, houses };
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(worldId, userId, `${itemDef.name} platziert (-$${itemDef.price}).`, 'success');
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'move_furniture': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) return;
+        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.45);
+        const floor = Math.max(0, Math.min(houseDef.floors - 1, Math.round(action.floor)));
+        let found = false;
+        const nextFurn = ph.furniture.map((f) => {
+          if (f.instanceId !== action.instanceId) return f;
+          found = true;
+          return {
+            ...f,
+            x: clamped.x,
+            y: floor * houseDef.floorHeight,
+            z: clamped.z,
+            rotY: Number.isFinite(action.rotY) ? action.rotY : f.rotY,
+            floor,
+          };
+        });
+        if (!found) return;
+        houses[houseDef.id] = { ...ph, furniture: nextFurn };
+        gs = { ...gs, houses };
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'remove_furniture': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) return;
+        const target = ph.furniture.find((f) => f.instanceId === action.instanceId);
+        if (!target) return;
+        const def = FURNITURE_CATALOG[target.itemId];
+        const refund = def ? Math.round(def.price * 0.5) : 0;
+        houses[houseDef.id] = {
+          ...ph,
+          furniture: ph.furniture.filter((f) => f.instanceId !== action.instanceId),
+        };
+        gs = { ...gs, bank: gs.bank + refund, houses };
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(worldId, userId, `Möbelstück entfernt (+$${refund} Rückerstattung).`, 'info');
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'plant_house_pot': {
+        if (action.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Nur der Hausbesitzer kann eigene Töpfe bepflanzen.', 'warn');
+          return;
+        }
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        const seedCfg = SEED_GROW_CONFIG[action.seedId];
+        if (!houseDef || !seedCfg) return;
+        if ((gs.backpack[action.seedId] ?? 0) < 1) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Kein passender Samen im Rucksack.', 'warn');
+          return;
+        }
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) return;
+        const pot = ph.furniture.find((f) => f.instanceId === action.instanceId);
+        const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
+        if (!pot || !potDef?.isPot) return;
+        if (pot.plant) {
+          this.callbacks.emitToastToUser(worldId, userId, 'In diesem Topf wächst bereits eine Pflanze.', 'warn');
+          return;
+        }
+        gs = removeItemFromBackpack(gs, action.seedId, 1);
+        const growDurationSec = Math.max(8, Math.round(seedCfg.baseGrowSec / (potDef.potSpeedMultiplier ?? 1)));
+        const yieldQty = seedCfg.baseYieldQty + (potDef.potYieldBonus ?? 0);
+        houses[houseDef.id] = {
+          ...ph,
+          furniture: ph.furniture.map((f) =>
+            f.instanceId === pot.instanceId
+              ? {
+                  ...f,
+                  plant: {
+                    seedId: action.seedId,
+                    plantedAt: Date.now(),
+                    growDurationSec,
+                    yieldItemId: seedCfg.yieldItemId,
+                    yieldQty,
+                  },
+                }
+              : f
+          ),
+        };
+        gs = { ...gs, houses };
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${ITEMS[action.seedId]?.name ?? 'Samen'} gepflanzt (${growDurationSec}s bis Ernte)!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'harvest_house_pot': {
+        if (action.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Nur der Hausbesitzer kann seine Pflanzen ernten.', 'warn');
+          return;
+        }
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) return;
+        const pot = ph.furniture.find((f) => f.instanceId === action.instanceId);
+        if (!pot?.plant) return;
+        const elapsed = (Date.now() - pot.plant.plantedAt) / 1000;
+        if (elapsed < pot.plant.growDurationSec) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            `Pflanze benötigt noch ${Math.ceil(pot.plant.growDurationSec - elapsed)}s.`,
+            'info'
+          );
+          return;
+        }
+        const addRes = addItemToBackpack(gs, pot.plant.yieldItemId, pot.plant.yieldQty);
+        if (addRes.added <= 0) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Rucksack ist voll!', 'warn');
+          return;
+        }
+        const harvestedName = ITEMS[pot.plant.yieldItemId]?.name ?? pot.plant.yieldItemId;
+        gs = addRes.next;
+        houses[houseDef.id] = {
+          ...ph,
+          furniture: ph.furniture.map((f) =>
+            f.instanceId === pot.instanceId ? { ...f, plant: undefined } : f
+          ),
+        };
+        gs = awardXp({ ...gs, houses }, 25).next;
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `Ernte: +${addRes.added}x ${harvestedName} (+25 XP)!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'set_house_visit_permission': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Du besitzt dieses Haus nicht.', 'warn');
+          return;
+        }
+        let nextVisitors = [...ph.allowedVisitors];
+        if (action.targetUserId && typeof action.allowed === 'boolean') {
+          if (action.allowed) {
+            if (!nextVisitors.includes(action.targetUserId)) nextVisitors.push(action.targetUserId);
+          } else {
+            nextVisitors = nextVisitors.filter((id) => id !== action.targetUserId);
+            // If that visitor is currently inside this house, send them outside!
+            const targetPlayer = room.players.get(action.targetUserId);
+            if (
+              targetPlayer?.houseSession &&
+              targetPlayer.houseSession.houseId === houseDef.id &&
+              targetPlayer.houseSession.ownerUserId === userId &&
+              !ph.isPublicToWorld &&
+              action.isPublicToWorld !== true
+            ) {
+              targetPlayer.houseSession = null;
+              targetPlayer.x = houseDef.doorPos.x;
+              targetPlayer.y = 0;
+              targetPlayer.z = houseDef.doorPos.z;
+              savePlayerWorldState(worldId, targetPlayer);
+              this.callbacks.emitPlayerSync(worldId, targetPlayer.userId, targetPlayer);
+              this.callbacks.emitToastToUser(
+                worldId,
+                targetPlayer.userId,
+                `Dein Besuchsrecht für „${houseDef.name}“ wurde entzogen.`,
+                'warn'
+              );
+              this.callbacks.emitPresenceUpdated?.(worldId);
+            }
+          }
+        }
+        const nextPublic =
+          typeof action.isPublicToWorld === 'boolean' ? action.isPublicToWorld : ph.isPublicToWorld;
+        houses[houseDef.id] = {
+          ...ph,
+          allowedVisitors: nextVisitors,
+          isPublicToWorld: nextPublic,
+        };
+        gs = { ...gs, houses };
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(worldId, userId, 'Besuchsrechte aktualisiert.', 'success');
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'enter_house': {
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef) return;
+        if (player.vehicleId) {
+          this.exitVehicle(worldId, userId, houseDef.doorPos.x, houseDef.doorPos.z);
+        }
+        const isSelf = action.ownerUserId === userId;
+        if (!isSelf) {
+          // Verify permission against live online owner OR DB state
+          const onlineOwner = room.players.get(action.ownerUserId);
+          let ownerHouse: PlayerHouseState | undefined;
+          if (onlineOwner) {
+            ownerHouse = onlineOwner.houses?.[houseDef.id];
+          } else {
+            const row = db
+              .prepare('SELECT houses_json FROM world_player_states WHERE world_id = ? AND user_id = ?')
+              .get(worldId, action.ownerUserId);
+            if (row?.houses_json) {
+              try {
+                const parsed = mergePlayerHouses(
+                  JSON.parse(String(row.houses_json)) as Partial<Record<string, PlayerHouseState>>
+                );
+                ownerHouse = parsed[houseDef.id];
+              } catch {
+                ownerHouse = undefined;
+              }
+            }
+          }
+          const allowed =
+            Boolean(ownerHouse?.owned) &&
+            (Boolean(ownerHouse?.isPublicToWorld) || Boolean(ownerHouse?.allowedVisitors?.includes(userId)));
+          if (!allowed) {
+            this.callbacks.emitToastToUser(
+              worldId,
+              userId,
+              'Zutritt verweigert: Der Besitzer hat dir noch kein Besuchsrecht erteilt.',
+              'warn'
+            );
+            return;
+          }
+        }
+        player.houseSession = { houseId: houseDef.id, ownerUserId: action.ownerUserId };
+        player.x = houseDef.spawnLocal.x;
+        player.y = 0;
+        player.z = houseDef.spawnLocal.z;
+        playerDirty = true;
+        this.callbacks.emitPresenceUpdated?.(worldId);
+        break;
+      }
+
+      case 'leave_house': {
+        const prev = player.houseSession;
+        const houseDef = prev ? HOUSE_BY_ID[prev.houseId] : undefined;
+        player.houseSession = null;
+        if (houseDef) {
+          player.x = houseDef.doorPos.x;
+          player.y = 0;
+          player.z = houseDef.doorPos.z;
+        }
+        playerDirty = true;
+        this.callbacks.emitPresenceUpdated?.(worldId);
+        break;
+      }
+
       case 'cheat_command': {
         if (!room.cheatsEnabled) {
           this.callbacks.emitToastToUser(worldId, userId, 'Cheats sind in dieser Welt deaktiviert.', 'warn');
@@ -1151,11 +1720,20 @@ export class WorldEngine {
           this.callbacks.emitToastToRoom(worldId, `[Admin-Cheat] ${player.displayName}: +$${amt}`, 'info');
         } else if (action.command === 'unlock_all') {
           const nextTc = { ...gs.territoryControl };
-          for (const k of Object.keys(nextTc) as DistrictId[]) {
+          const nextDq = { ...gs.districtQuests };
+          for (const k of DISTRICT_ORDER) {
             nextTc[k] = { ...nextTc[k], unlocked: true };
+            nextDq[k] = {
+              status: 'unlocked',
+              visited: true,
+              questStarted: true,
+              benzieDefeated: true,
+              unlocked: true,
+              completedAt: Date.now(),
+            };
           }
-          gs = { ...gs, territoryControl: nextTc };
-          this.callbacks.emitToastToRoom(worldId, `[Admin-Cheat] Alle 8 Stadtgebiete wurden freigeschaltet!`, 'success');
+          gs = { ...gs, territoryControl: nextTc, districtQuests: nextDq };
+          this.callbacks.emitToastToUser(worldId, userId, `[Admin-Cheat] Alle 8 Stadtgebiete für dich freigeschaltet!`, 'success');
         } else if (action.command === 'clear_heat') {
           gs = { ...gs, heat: 0, wantedStars: 0 };
           this.callbacks.emitToastToUser(worldId, userId, '[Cheat] Fahndung gelöscht.', 'info');
@@ -1219,34 +1797,35 @@ export class WorldEngine {
         newHour -= 24;
         room.shared.day += 1;
 
-        const firstPlayer = room.players.values().next().value;
-        if (firstPlayer) {
-          const sampleGs = composeGameState(room.shared, firstPlayer);
-          const { passiveIncome, dealerIncome, territoryTribute } = getOwnedPropertyTotalIncome(sampleGs);
-          const totalDaily = passiveIncome + dealerIncome + territoryTribute;
+        for (const key of Object.keys(room.shared.properties)) {
+          room.shared.properties[key] = { ...room.shared.properties[key], launderedToday: 0 };
+        }
+        const activeMembers = Array.from(room.players.values()).filter((p) => p.role !== 'besucher');
+        const divisor = Math.max(1, activeMembers.length);
+        let sharedDailyTotal = 0;
 
-          for (const key of Object.keys(room.shared.properties)) {
-            room.shared.properties[key] = { ...room.shared.properties[key], launderedToday: 0 };
+        for (const p of activeMembers) {
+          const pGs = composeGameState(room.shared, p);
+          const { passiveIncome, dealerIncome, territoryTribute } = getOwnedPropertyTotalIncome(pGs);
+          const myBank = Math.round(passiveIncome / divisor);
+          const myCash = Math.round(dealerIncome / divisor) + territoryTribute;
+          if (myBank + myCash > 0) {
+            p.bank += myBank;
+            p.cash += myCash;
+            sharedDailyTotal += myBank + myCash;
+            this.callbacks.emitPlayerSync(room.worldId, p.userId, p);
           }
-          if (totalDaily > 0) {
-            const perPlayerBank = Math.round(passiveIncome / room.players.size);
-            const perPlayerCash = Math.round((dealerIncome + territoryTribute) / room.players.size);
-            for (const p of room.players.values()) {
-              if (p.role === 'besucher') continue;
-              p.bank += perPlayerBank;
-              p.cash += perPlayerCash;
-              this.callbacks.emitPlayerSync(room.worldId, p.userId, p);
-            }
-            room.shared.stats = {
-              ...room.shared.stats,
-              totalCashEarned: room.shared.stats.totalCashEarned + totalDaily,
-            };
-            this.callbacks.emitToastToRoom(
-              room.worldId,
-              `Tag ${room.shared.day}: +$${passiveIncome} Bank & +$${dealerIncome + territoryTribute} Dealer/Tribut (geteilt)`,
-              'success'
-            );
-          }
+        }
+        if (sharedDailyTotal > 0) {
+          room.shared.stats = {
+            ...room.shared.stats,
+            totalCashEarned: room.shared.stats.totalCashEarned + sharedDailyTotal,
+          };
+          this.callbacks.emitToastToRoom(
+            room.worldId,
+            `Tag ${room.shared.day}: Tageseinnahmen & individueller Gebiets-Tribut gutgeschrieben!`,
+            'success'
+          );
         }
         sharedChanged = true;
       }

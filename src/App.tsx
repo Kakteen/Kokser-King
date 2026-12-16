@@ -14,6 +14,8 @@ import {
 import { AuthScreen } from './components/AuthScreen';
 import { CreateWorldModal } from './components/CreateWorldModal';
 import { FriendsDrawer } from './components/FriendsDrawer';
+import { HouseInteriorHud } from './components/HouseInteriorHud';
+import { HouseModal } from './components/HouseModal';
 import { InteractionModal } from './components/InteractionModal';
 import { MainMenuWorlds } from './components/MainMenuWorlds';
 import { Minimap } from './components/Minimap';
@@ -25,7 +27,7 @@ import {
 } from './components/MultiplayerHudOverlays';
 import { SimulatorTablet, TabletTab } from './components/SimulatorTablet';
 import { WorldLobbyModal } from './components/WorldLobbyModal';
-import { GameWorldCanvas } from './game/GameWorldCanvas';
+import { GameWorldCanvas, type PlacementToolState } from './game/GameWorldCanvas';
 import { soundEngine } from './game/audio';
 import {
   CARTEL_NPCS,
@@ -36,7 +38,9 @@ import {
   NPC_CUSTOMERS,
   PROPERTIES,
   RECIPES,
+  SUPPLIERS,
   UPGRADES,
+  computeMixingResult,
   createInitialGameState,
   getBackpackCapacity,
   getBackpackCount,
@@ -45,21 +49,33 @@ import {
   xpForLevel,
 } from './game/gameData';
 import {
+  FURNITURE_CATALOG,
+  HOUSE_BY_ID,
+  SEED_GROW_CONFIG,
+  clampInsideHouse,
+  createInitialPlayerHouses,
+} from './game/housesData';
+import {
   addItemToBackpack,
   awardXp,
   clearSaveStorage,
   computeDealAcceptance,
+  defeatDistrictBenzie,
   evaluateBenzieStory,
+  evaluateDistrictQuests,
   evaluateDistrictUnlocks,
   evaluateMissions,
   generateDynamicOrder,
+  getDistrictNoInfluenceMessage,
   getMissionProgress,
   getOwnedPropertyTotalIncome,
   getUnlockedDistrictCount,
+  isDistrictBusinessUnlocked,
   loadGameFromStorage,
   removeItemFromBackpack,
   saveGameToStorage,
   shiftDistrictInfluence,
+  startDistrictQuest,
 } from './game/gameLogic';
 import {
   multiplayerClient,
@@ -75,8 +91,15 @@ import {
   type WorldLobbySnapshot,
   type WorldSummary,
 } from './game/multiplayerClient';
-import type { WorldVehicleState } from './game/multiplayerTypes';
-import { DistrictId, GameState, InteractionTarget, RuntimeHudSnapshot } from './game/types';
+import type { WorldHouseInstance, WorldMemberSummary, WorldVehicleState } from './game/multiplayerTypes';
+import {
+  DistrictId,
+  GameState,
+  HouseSessionState,
+  InteractionTarget,
+  PlacedFurnitureItem,
+  RuntimeHudSnapshot,
+} from './game/types';
 
 interface ToastMessage {
   id: number;
@@ -194,6 +217,15 @@ function mergeWorldToGameState(
   shared: SharedWorldState,
   player: PlayerWorldState
 ): GameState {
+  const nextDistrictQuests = player.districtQuests ?? prev.districtQuests;
+  const mergedTerritoryControl = { ...shared.territoryControl };
+  for (const key of Object.keys(mergedTerritoryControl) as DistrictId[]) {
+    const unlocked = key === 'downtown' || Boolean(nextDistrictQuests?.[key]?.unlocked);
+    mergedTerritoryControl[key] = {
+      ...mergedTerritoryControl[key],
+      unlocked,
+    };
+  }
   return {
     ...prev,
     cash: player.cash,
@@ -205,6 +237,8 @@ function mergeWorldToGameState(
     stamina: player.stamina,
     backpack: player.backpack,
     upgrades: player.upgrades,
+    districtQuests: nextDistrictQuests,
+    houses: player.houses ?? prev.houses ?? createInitialPlayerHouses(),
     day: shared.day,
     timeOfDay: shared.timeOfDay,
     properties: shared.properties,
@@ -216,7 +250,7 @@ function mergeWorldToGameState(
     benzieStoryChapter: shared.benzieStoryChapter,
     completedStoryChapters: shared.completedStoryChapters,
     factionRelations: shared.factionRelations,
-    territoryControl: shared.territoryControl,
+    territoryControl: mergedTerritoryControl,
     marketMultiplier: shared.marketMultiplier,
     npcLoyalty: shared.npcLoyalty,
     npcLastDealTime: shared.npcLastDealTime,
@@ -299,6 +333,8 @@ export default function App() {
     minimapEntities: [],
     fps: 60,
   });
+  const hudDistrictRef = useRef<DistrictId>('downtown');
+  hudDistrictRef.current = hud.district;
 
   const [hudVisible, setHudVisible] = useState(true);
   const [tabletOpen, setTabletOpen] = useState(false);
@@ -306,6 +342,48 @@ export default function App() {
   const [activeInteraction, setActiveInteraction] = useState<InteractionTarget | null>(null);
   const [timeScale, setTimeScale] = useState<number>(1);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  // Houses & Interiors State
+  const [worldMembers, setWorldMembers] = useState<WorldMemberSummary[]>([]);
+  const [worldHouses, setWorldHouses] = useState<WorldHouseInstance[]>([]);
+  const [activeHouseModalId, setActiveHouseModalId] = useState<string | null>(null);
+  const [activeHouseSession, setActiveHouseSession] = useState<HouseSessionState | null>(null);
+  const activeHouseSessionRef = useRef<HouseSessionState | null>(null);
+  activeHouseSessionRef.current = activeHouseSession;
+  const [placementTool, setPlacementTool] = useState<PlacementToolState>({
+    itemId: null,
+    rotY: 0,
+    deleteMode: false,
+    movingInstanceId: null,
+  });
+  const placementToolRef = useRef<PlacementToolState>(placementTool);
+  placementToolRef.current = placementTool;
+  const placeBeforeMeTriggerRef = useRef<number>(0);
+  const teleportInteriorFloorRef = useRef<number | null>(null);
+  const [activePotId, setActivePotId] = useState<string | null>(null);
+  const [activeMixerId, setActiveMixerId] = useState<string | null>(null);
+
+  const activeHouseFurniture: PlacedFurnitureItem[] = (() => {
+    if (!activeHouseSession) return [];
+    const isOwn =
+      activeHouseSession.ownerUserId === 'solo' ||
+      (currentUser && activeHouseSession.ownerUserId === currentUser.id);
+    if (activeHouseSession.isPreviewOnly) {
+      const own = gameState.houses?.[activeHouseSession.houseId];
+      return own?.owned ? own.furniture : [];
+    }
+    if (isOwn) {
+      return gameState.houses?.[activeHouseSession.houseId]?.furniture ?? [];
+    }
+    const remoteHouse = worldHouses.find(
+      (wh) =>
+        wh.houseId === activeHouseSession.houseId &&
+        wh.ownerUserId === activeHouseSession.ownerUserId
+    );
+    return remoteHouse?.furniture ?? [];
+  })();
+  const activeHouseFurnitureRef = useRef<PlacedFurnitureItem[]>(activeHouseFurniture);
+  activeHouseFurnitureRef.current = activeHouseFurniture;
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'info') => {
     const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -362,6 +440,12 @@ export default function App() {
     };
     const onLobbyUpdated = ({ worldId }: { worldId: string }) => {
       refreshHubData();
+      if (activeWorldRef.current?.id === worldId) {
+        multiplayerClient
+          .getWorldLobby(worldId)
+          .then((snap) => setWorldMembers(snap.members))
+          .catch(() => undefined);
+      }
       setLobbySnapshot((cur) => {
         if (cur && cur.world.id === worldId) {
           refreshLobbySnapshot(worldId);
@@ -377,10 +461,15 @@ export default function App() {
       chatHistory: ChatMessageEntry[];
     }) => {
       sharedWorldRef.current = payload.sharedState;
+      setWorldHouses(payload.sharedState.worldHouses ?? []);
       myPlayerWorldRef.current = payload.myPlayerState;
       vehiclesRef.current = payload.sharedState.vehicles ?? [];
       activeVehicleIdRef.current = payload.myPlayerState.vehicleId;
       setActiveVehicleId(payload.myPlayerState.vehicleId);
+      setActiveHouseSession(null);
+      setActiveHouseModalId(null);
+      setActivePotId(null);
+      setActiveMixerId(null);
       remotePlayersRef.current = payload.remotePlayers;
       setRemotePlayers(payload.remotePlayers);
       setChatMessages(payload.chatHistory);
@@ -394,10 +483,15 @@ export default function App() {
       setLobbySnapshot(null);
       setGameState((prev) => mergeWorldToGameState(prev, payload.sharedState, payload.myPlayerState));
       setScreen('playing_multiplayer');
+      multiplayerClient
+        .getWorldLobby(payload.world.id)
+        .then((snap) => setWorldMembers(snap.members))
+        .catch(() => undefined);
     };
     const onWorldState = ({ worldId, sharedState }: { worldId: string; sharedState: SharedWorldState }) => {
       if (activeWorldRef.current?.id !== worldId) return;
       sharedWorldRef.current = sharedState;
+      setWorldHouses(sharedState.worldHouses ?? []);
       // Preserve local active vehicle coordinates if currently driving
       const activeVehId = activeVehicleIdRef.current;
       vehiclesRef.current = (sharedState.vehicles ?? []).map((sv) => {
@@ -425,6 +519,12 @@ export default function App() {
       activeVehicleIdRef.current = playerState.vehicleId;
       setActiveVehicleId(playerState.vehicleId);
       setActiveWorld((w) => (w ? { ...w, myRole: playerState.role } : w));
+      if (!playerState.houseSession && activeHouseSessionRef.current && !activeHouseSessionRef.current.isPreviewOnly) {
+        setActiveHouseSession(null);
+        setActivePotId(null);
+        setActiveMixerId(null);
+        setPlacementTool({ itemId: null, rotY: 0, deleteMode: false, movingInstanceId: null });
+      }
       if (sharedWorldRef.current) {
         setGameState((prev) => mergeWorldToGameState(prev, sharedWorldRef.current!, playerState));
       }
@@ -564,6 +664,9 @@ export default function App() {
             });
           }
 
+          const dqRes = evaluateDistrictQuests(current, hudDistrictRef.current);
+          current = dqRes.next;
+
           const unlockRes = evaluateDistrictUnlocks(current);
           current = unlockRes.next;
           if (unlockRes.unlockedNow.length > 0) {
@@ -584,6 +687,26 @@ export default function App() {
     },
     [pushToast]
   );
+
+  // Track free district exploration whenever entering a new district
+  useEffect(() => {
+    if (screen !== 'playing_solo' && screen !== 'playing_multiplayer') return;
+    const distId = hud.district;
+    const curDq = gameStateRef.current.districtQuests?.[distId];
+    if (curDq && !curDq.visited) {
+      if (screen === 'playing_multiplayer') {
+        multiplayerClient.sendWorldAction({ type: 'visit_district', districtId: distId });
+      } else {
+        commitState((prev) => evaluateDistrictQuests(prev, distId).next);
+      }
+      if (distId !== 'downtown' && !curDq.unlocked) {
+        pushToast(
+          `Gebiet erkundet: ${DISTRICTS[distId].name}. Erkundung frei – schließe die Gebietsquest ab & besiege die Benzies für Geschäfte.`,
+          'info'
+        );
+      }
+    }
+  }, [commitState, hud.district, pushToast, screen]);
 
   // Solo-only 1Hz Simulation Loop
   useEffect(() => {
@@ -728,15 +851,20 @@ export default function App() {
   // Hybrid Gameplay Action Handlers (Multiplayer routes to authoritative Node server)
   const handleExecuteDeal = useCallback(
     (npcId: string, itemId: string, qty: number, totalOffer: number) => {
+      const npc = NPC_CUSTOMERS.find((n) => n.id === npcId);
+      const item = ITEMS[itemId];
+      if (!npc || !item) return;
+      if (!isDistrictBusinessUnlocked(gameStateRef.current, npc.district)) {
+        soundEngine.playAlert();
+        pushToast(getDistrictNoInfluenceMessage(npc.district), 'warn');
+        return;
+      }
       if (isMultiplayer) {
         soundEngine.playCash();
         multiplayerClient.sendWorldAction({ type: 'execute_deal', npcId, itemId, qty, totalOffer });
         setActiveInteraction(null);
         return;
       }
-      const npc = NPC_CUSTOMERS.find((n) => n.id === npcId);
-      const item = ITEMS[itemId];
-      if (!npc || !item) return;
 
       const chance = computeDealAcceptance(itemId, totalOffer / qty, npc, gameStateRef.current);
       if (Math.random() * 100 <= chance) {
@@ -796,10 +924,18 @@ export default function App() {
   );
 
   const handleBuyWholesale = useCallback(
-    (itemId: string, qty: number, surcharge: number) => {
+    (itemId: string, qty: number, surcharge: number, supplierId?: string) => {
+      if (supplierId) {
+        const sup = SUPPLIERS.find((s) => s.id === supplierId);
+        if (sup && !isDistrictBusinessUnlocked(gameStateRef.current, sup.district)) {
+          soundEngine.playAlert();
+          pushToast(getDistrictNoInfluenceMessage(sup.district), 'warn');
+          return;
+        }
+      }
       if (isMultiplayer) {
         soundEngine.playCash();
-        multiplayerClient.sendWorldAction({ type: 'buy_wholesale', itemId, qty, surcharge });
+        multiplayerClient.sendWorldAction({ type: 'buy_wholesale', itemId, qty, surcharge, supplierId });
         return;
       }
       const item = ITEMS[itemId];
@@ -838,13 +974,18 @@ export default function App() {
 
   const handleBuyProperty = useCallback(
     (propertyId: string) => {
+      const prop = PROPERTIES.find((p) => p.id === propertyId);
+      if (!prop) return;
+      if (!isDistrictBusinessUnlocked(gameStateRef.current, prop.district)) {
+        soundEngine.playAlert();
+        pushToast(getDistrictNoInfluenceMessage(prop.district), 'warn');
+        return;
+      }
       if (isMultiplayer) {
         soundEngine.playLevelUp();
         multiplayerClient.sendWorldAction({ type: 'buy_property', propertyId });
         return;
       }
-      const prop = PROPERTIES.find((p) => p.id === propertyId);
-      if (!prop) return;
       const cur = gameStateRef.current;
       if (cur.properties[propertyId]?.owned || cur.bank < prop.price || cur.level < prop.minLevel) return;
       soundEngine.playLevelUp();
@@ -1031,15 +1172,21 @@ export default function App() {
 
   const handleDeliverOrder = useCallback(
     (orderId: string) => {
+      const cur = gameStateRef.current;
+      const ord = cur.orders.find((o) => o.id === orderId);
+      if (!ord) return;
+      if (!isDistrictBusinessUnlocked(cur, ord.district)) {
+        soundEngine.playAlert();
+        pushToast(getDistrictNoInfluenceMessage(ord.district), 'warn');
+        return;
+      }
       if (isMultiplayer) {
         soundEngine.playCash();
         multiplayerClient.sendWorldAction({ type: 'deliver_order', orderId });
         setActiveInteraction(null);
         return;
       }
-      const cur = gameStateRef.current;
-      const ord = cur.orders.find((o) => o.id === orderId);
-      if (!ord || (cur.backpack[ord.itemId] ?? 0) < ord.quantity) return;
+      if ((cur.backpack[ord.itemId] ?? 0) < ord.quantity) return;
       soundEngine.playCash();
       commitState((prev) => {
         let next = removeItemFromBackpack(prev, ord.itemId, ord.quantity);
@@ -1156,6 +1303,11 @@ export default function App() {
 
   const handleTerritoryCampaign = useCallback(
     (districtId: DistrictId, mode: 'player' | 'benzie') => {
+      if (!isDistrictBusinessUnlocked(gameStateRef.current, districtId)) {
+        soundEngine.playAlert();
+        pushToast(getDistrictNoInfluenceMessage(districtId), 'warn');
+        return;
+      }
       if (isMultiplayer) {
         soundEngine.playCash();
         multiplayerClient.sendWorldAction({ type: 'territory_campaign', districtId, mode });
@@ -1185,17 +1337,490 @@ export default function App() {
     [commitState, isMultiplayer, pushToast]
   );
 
-  const handleBlockedByDistrict = useCallback(
+  const handleStartDistrictQuest = useCallback(
     (districtId: DistrictId) => {
-      const def = DISTRICTS[districtId];
-      pushToast(`Gebiet gesperrt: ${def.name} – ${def.unlockRequirement.summaryText}`, 'warn');
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({ type: 'start_district_quest', districtId });
+        return;
+      }
+      const res = startDistrictQuest(gameStateRef.current, districtId);
+      if (!res.ok) {
+        pushToast(res.error ?? 'Gebietsquest konnte nicht gestartet werden.', 'warn');
+        return;
+      }
+      soundEngine.playLevelUp();
+      commitState(() => res.next);
+      pushToast(`Gebietsquest in ${DISTRICTS[districtId].name} gestartet!`, 'info');
     },
-    [pushToast]
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleDefeatDistrictBenzie = useCallback(
+    (districtId: DistrictId) => {
+      if (isMultiplayer) {
+        soundEngine.playLevelUp();
+        multiplayerClient.sendWorldAction({ type: 'defeat_district_benzie', districtId });
+        return;
+      }
+      const res = defeatDistrictBenzie(gameStateRef.current, districtId);
+      if (!res.ok) {
+        pushToast(res.error ?? 'Benzie-Boss konnte noch nicht besiegt werden.', 'warn');
+        return;
+      }
+      soundEngine.playLevelUp();
+      soundEngine.playCash();
+      commitState(() => res.next);
+      pushToast(
+        `Benzies in ${DISTRICTS[districtId].name} besiegt! Dealen & Geschäfte freigeschaltet!`,
+        'success'
+      );
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleBlockedByDistrict = useCallback((_districtId: DistrictId) => {}, []);
+
+  // ==========================================
+  // HOUSE OWNERSHIP, INTERIOR & FURNISHING HANDLERS
+  // ==========================================
+  const handleBuyHouse = useCallback(
+    (houseId: string) => {
+      const house = HOUSE_BY_ID[houseId];
+      if (!house) return;
+      const cur = gameStateRef.current;
+      if (house.isStarterHouse || cur.houses?.[houseId]?.owned) {
+        pushToast('Dieses Haus gehört dir bereits.', 'info');
+        return;
+      }
+      if (!isDistrictBusinessUnlocked(cur, house.district)) {
+        soundEngine.playAlert();
+        pushToast(getDistrictNoInfluenceMessage(house.district), 'warn');
+        return;
+      }
+      if (cur.level < house.minLevel) {
+        pushToast(`Benötigt mindestens Level ${house.minLevel}.`, 'warn');
+        return;
+      }
+      if (cur.bank + cur.cash < house.price) {
+        soundEngine.playAlert();
+        pushToast(`Nicht genug Geld ($${house.price.toLocaleString('de-DE')} benötigt).`, 'warn');
+        return;
+      }
+      if (isMultiplayer) {
+        soundEngine.playLevelUp();
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'buy_house', houseId });
+        return;
+      }
+      soundEngine.playLevelUp();
+      soundEngine.playCash();
+      commitState((prev) => {
+        let nextBank = prev.bank;
+        let nextCash = prev.cash;
+        let rem = house.price;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+        const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
+        const existing = houses[houseId] ?? {
+          houseId,
+          owned: false,
+          furniture: [],
+          allowedVisitors: [],
+          isPublicToWorld: false,
+        };
+        houses[houseId] = { ...existing, owned: true, purchasedAt: Date.now() };
+        const xpRes = awardXp({ ...prev, bank: nextBank, cash: nextCash, houses }, 150);
+        return shiftDistrictInfluence(xpRes.next, house.district, 'player', 12).next;
+      });
+      pushToast(`Haus gekauft: ${house.name}!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleEnterOwnHouse = useCallback(
+    (houseId: string, previewOnly = false) => {
+      const house = HOUSE_BY_ID[houseId];
+      if (!house) return;
+      const ownerId = isMultiplayer && currentUser ? currentUser.id : 'solo';
+      const ownerName = isMultiplayer && currentUser ? currentUser.displayName : 'Du';
+      setActiveHouseModalId(null);
+      setActiveInteraction(null);
+      setTabletOpen(false);
+      setActivePotId(null);
+      setActiveMixerId(null);
+      setPlacementTool({ itemId: null, rotY: 0, deleteMode: false, movingInstanceId: null });
+      if (isMultiplayer && !previewOnly) {
+        multiplayerClient.sendWorldAction({
+          type: 'enter_house',
+          houseId,
+          ownerUserId: ownerId,
+        });
+      }
+      setActiveHouseSession({
+        houseId,
+        ownerUserId: ownerId,
+        ownerName,
+        isPreviewOnly: previewOnly,
+      });
+    },
+    [currentUser, isMultiplayer]
+  );
+
+  const handleVisitPlayerHouse = useCallback(
+    (houseId: string, ownerUserId: string, ownerName: string) => {
+      if (!isMultiplayer) return;
+      setActiveHouseModalId(null);
+      setActiveInteraction(null);
+      setTabletOpen(false);
+      setActivePotId(null);
+      setActiveMixerId(null);
+      setPlacementTool({ itemId: null, rotY: 0, deleteMode: false, movingInstanceId: null });
+      multiplayerClient.sendWorldAction({ type: 'enter_house', houseId, ownerUserId });
+      setActiveHouseSession({
+        houseId,
+        ownerUserId,
+        ownerName,
+        isPreviewOnly: false,
+      });
+    },
+    [isMultiplayer]
+  );
+
+  const handleExitHouse = useCallback(() => {
+    const wasPreview = activeHouseSessionRef.current?.isPreviewOnly;
+    setActiveHouseSession(null);
+    setActivePotId(null);
+    setActiveMixerId(null);
+    setPlacementTool({ itemId: null, rotY: 0, deleteMode: false, movingInstanceId: null });
+    if (isMultiplayer && !wasPreview) {
+      multiplayerClient.sendWorldAction({ type: 'leave_house' });
+    }
+  }, [isMultiplayer]);
+
+  const handlePlaceFurnitureAt = useCallback(
+    (itemId: string, x: number, y: number, z: number, rotY: number, floor: number) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess || sess.isPreviewOnly) return;
+      const house = HOUSE_BY_ID[sess.houseId];
+      const itemDef = FURNITURE_CATALOG[itemId];
+      if (!house || !itemDef) return;
+
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'place_furniture',
+          houseId: sess.houseId,
+          itemId,
+          x,
+          y,
+          z,
+          rotY,
+          floor,
+        });
+        return;
+      }
+
+      const cur = gameStateRef.current;
+      const ph = cur.houses?.[sess.houseId];
+      if (!ph?.owned) return;
+      if (ph.furniture.length >= house.maxFurniture) {
+        pushToast(`Möbel-Limit (${house.maxFurniture}) erreicht.`, 'warn');
+        return;
+      }
+      if (cur.bank + cur.cash < itemDef.price) {
+        soundEngine.playAlert();
+        pushToast(`Nicht genug Geld ($${itemDef.price} benötigt).`, 'warn');
+        return;
+      }
+      soundEngine.playCash();
+      const clamped = clampInsideHouse(house, x, z, 0.45);
+      const safeFloor = Math.max(0, Math.min(house.floors - 1, Math.round(floor)));
+      const placed: PlacedFurnitureItem = {
+        instanceId: `furn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        itemId,
+        x: clamped.x,
+        y: safeFloor * house.floorHeight,
+        z: clamped.z,
+        rotY,
+        floor: safeFloor,
+      };
+      commitState((prev) => {
+        let nextBank = prev.bank;
+        let nextCash = prev.cash;
+        let rem = itemDef.price;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+        const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
+        const prevHouse = houses[sess.houseId];
+        houses[sess.houseId] = {
+          ...prevHouse,
+          furniture: [...prevHouse.furniture, placed],
+        };
+        return { ...prev, bank: nextBank, cash: nextCash, houses };
+      });
+      pushToast(`${itemDef.name} platziert (-$${itemDef.price}).`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleMoveFurnitureAt = useCallback(
+    (instanceId: string, x: number, y: number, z: number, rotY: number, floor: number) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess || sess.isPreviewOnly) return;
+      const house = HOUSE_BY_ID[sess.houseId];
+      if (!house) return;
+      soundEngine.playClick();
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({
+          type: 'move_furniture',
+          houseId: sess.houseId,
+          instanceId,
+          x,
+          y,
+          z,
+          rotY,
+          floor,
+        });
+      } else {
+        const clamped = clampInsideHouse(house, x, z, 0.45);
+        const safeFloor = Math.max(0, Math.min(house.floors - 1, Math.round(floor)));
+        commitState((prev) => {
+          const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
+          const ph = houses[sess.houseId];
+          if (!ph?.owned) return prev;
+          houses[sess.houseId] = {
+            ...ph,
+            furniture: ph.furniture.map((f) =>
+              f.instanceId === instanceId
+                ? { ...f, x: clamped.x, y: safeFloor * house.floorHeight, z: clamped.z, rotY, floor: safeFloor }
+                : f
+            ),
+          };
+          return { ...prev, houses };
+        });
+      }
+      setPlacementTool((p) => ({ ...p, movingInstanceId: null }));
+    },
+    [commitState, isMultiplayer]
+  );
+
+  const handleRemoveFurniture = useCallback(
+    (instanceId: string) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess || sess.isPreviewOnly) return;
+      soundEngine.playClick();
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({
+          type: 'remove_furniture',
+          houseId: sess.houseId,
+          instanceId,
+        });
+        return;
+      }
+      commitState((prev) => {
+        const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[sess.houseId];
+        if (!ph?.owned) return prev;
+        const target = ph.furniture.find((f) => f.instanceId === instanceId);
+        if (!target) return prev;
+        const refund = Math.round((FURNITURE_CATALOG[target.itemId]?.price ?? 0) * 0.5);
+        houses[sess.houseId] = {
+          ...ph,
+          furniture: ph.furniture.filter((f) => f.instanceId !== instanceId),
+        };
+        return { ...prev, bank: prev.bank + refund, houses };
+      });
+      pushToast('Möbelstück entfernt (50% Erstattung aufs Bankkonto).', 'info');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handlePlantHousePot = useCallback(
+    (houseId: string, instanceId: string, seedId: string) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess) return;
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'plant_house_pot',
+          houseId,
+          ownerUserId: sess.ownerUserId,
+          instanceId,
+          seedId,
+        });
+        return;
+      }
+      const seedCfg = SEED_GROW_CONFIG[seedId];
+      const cur = gameStateRef.current;
+      if (!seedCfg || (cur.backpack[seedId] ?? 0) < 1) return;
+      const ph = cur.houses?.[houseId];
+      const pot = ph?.furniture.find((f) => f.instanceId === instanceId);
+      const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
+      if (!pot || !potDef?.isPot || pot.plant) return;
+
+      const growDurationSec = Math.max(8, Math.round(seedCfg.baseGrowSec / (potDef.potSpeedMultiplier ?? 1)));
+      const yieldQty = seedCfg.baseYieldQty + (potDef.potYieldBonus ?? 0);
+      soundEngine.playClick();
+      commitState((prev) => {
+        const nextPack = removeItemFromBackpack(prev, seedId, 1);
+        const houses = { ...(nextPack.houses ?? createInitialPlayerHouses()) };
+        const curH = houses[houseId];
+        houses[houseId] = {
+          ...curH,
+          furniture: curH.furniture.map((f) =>
+            f.instanceId === instanceId
+              ? {
+                  ...f,
+                  plant: {
+                    seedId,
+                    plantedAt: Date.now(),
+                    growDurationSec,
+                    yieldItemId: seedCfg.yieldItemId,
+                    yieldQty,
+                  },
+                }
+              : f
+          ),
+        };
+        return { ...nextPack, houses };
+      });
+      pushToast(`${ITEMS[seedId]?.name ?? 'Samen'} eingepflanzt (${growDurationSec}s)!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleHarvestHousePot = useCallback(
+    (houseId: string, instanceId: string) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess) return;
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({
+          type: 'harvest_house_pot',
+          houseId,
+          ownerUserId: sess.ownerUserId,
+          instanceId,
+        });
+        return;
+      }
+      const cur = gameStateRef.current;
+      const ph = cur.houses?.[houseId];
+      const pot = ph?.furniture.find((f) => f.instanceId === instanceId);
+      if (!pot?.plant) return;
+      if ((Date.now() - pot.plant.plantedAt) / 1000 < pot.plant.growDurationSec) return;
+      const testAdd = addItemToBackpack(cur, pot.plant.yieldItemId, pot.plant.yieldQty);
+      if (testAdd.added <= 0) {
+        pushToast('Rucksack ist voll!', 'warn');
+        return;
+      }
+      const harvestedName = ITEMS[pot.plant.yieldItemId]?.name ?? pot.plant.yieldItemId;
+      const qtyAdded = testAdd.added;
+      soundEngine.playCash();
+      commitState((prev) => {
+        const added = addItemToBackpack(prev, pot.plant!.yieldItemId, pot.plant!.yieldQty);
+        const houses = { ...(added.next.houses ?? createInitialPlayerHouses()) };
+        const curH = houses[houseId];
+        houses[houseId] = {
+          ...curH,
+          furniture: curH.furniture.map((f) =>
+            f.instanceId === instanceId ? { ...f, plant: undefined } : f
+          ),
+        };
+        return awardXp({ ...added.next, houses }, 25).next;
+      });
+      pushToast(`Ernte: +${qtyAdded}x ${harvestedName} (+25 XP)!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleRunHouseMixer = useCallback(
+    (ingredientIds: string[]) => {
+      if (ingredientIds.length === 0 || ingredientIds.length > 4) return;
+      if (isMultiplayer) {
+        soundEngine.playLevelUp();
+        multiplayerClient.sendWorldAction({ type: 'execute_mix', ingredientIds });
+        return;
+      }
+      const cur = gameStateRef.current;
+      const counts: Record<string, number> = {};
+      for (const id of ingredientIds) counts[id] = (counts[id] ?? 0) + 1;
+      for (const [id, reqQty] of Object.entries(counts)) {
+        if ((cur.backpack[id] ?? 0) < reqQty) {
+          pushToast(`Nicht genug ${ITEMS[id]?.name ?? id} im Rucksack.`, 'warn');
+          return;
+        }
+      }
+      const res = computeMixingResult(ingredientIds);
+      soundEngine.playLevelUp();
+      commitState((prev) => {
+        let next = prev;
+        for (const [id, reqQty] of Object.entries(counts)) {
+          next = removeItemFromBackpack(next, id, reqQty);
+        }
+        const addRes = addItemToBackpack(next, res.resultId, 1);
+        if (addRes.added <= 0) {
+          pushToast('Rucksack ist zu voll für das Mischergebnis!', 'warn');
+          return prev;
+        }
+        return awardXp(addRes.next, 45).next;
+      });
+      pushToast(`Mixer: +1x ${res.name} (${res.rarity}) kreiert!`, 'success');
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleSetVisitPermission = useCallback(
+    (houseId: string, allowedVisitors: string[], isPublicToWorld: boolean) => {
+      if (!isMultiplayer) return;
+      const prevList = gameStateRef.current.houses?.[houseId]?.allowedVisitors ?? [];
+      // Send world toggle + diff per member cleanly
+      multiplayerClient.sendWorldAction({
+        type: 'set_house_visit_permission',
+        houseId,
+        isPublicToWorld,
+      });
+      for (const uid of allowedVisitors) {
+        if (!prevList.includes(uid)) {
+          multiplayerClient.sendWorldAction({
+            type: 'set_house_visit_permission',
+            houseId,
+            targetUserId: uid,
+            allowed: true,
+            isPublicToWorld,
+          });
+        }
+      }
+      for (const uid of prevList) {
+        if (!allowedVisitors.includes(uid)) {
+          multiplayerClient.sendWorldAction({
+            type: 'set_house_visit_permission',
+            houseId,
+            targetUserId: uid,
+            allowed: false,
+            isPublicToWorld,
+          });
+        }
+      }
+    },
+    [isMultiplayer]
   );
 
   const handleArrest = useCallback(() => {
     soundEngine.playAlert();
     setActiveInteraction(null);
+    setActiveHouseSession(null);
+    setActiveHouseModalId(null);
+    setActivePotId(null);
+    setActiveMixerId(null);
     setTabletOpen(false);
     if (isMultiplayer) {
       multiplayerClient.sendWorldAction({ type: 'arrest' });
@@ -1297,6 +1922,12 @@ export default function App() {
     multiplayerClient.leaveWorldSocket();
     activeVehicleIdRef.current = null;
     setActiveVehicleId(null);
+    setActiveHouseSession(null);
+    setActiveHouseModalId(null);
+    setActivePotId(null);
+    setActiveMixerId(null);
+    setWorldHouses([]);
+    setWorldMembers([]);
     setTabletOpen(false);
     setActiveInteraction(null);
     setChatOpen(false);
@@ -1314,6 +1945,9 @@ export default function App() {
   const isModalOpen =
     tabletOpen ||
     Boolean(activeInteraction) ||
+    Boolean(activeHouseModalId) ||
+    Boolean(activePotId) ||
+    Boolean(activeMixerId) ||
     chatOpen ||
     inGameFriendsOpen ||
     Boolean(tradeTarget) ||
@@ -1542,6 +2176,29 @@ export default function App() {
         onHudUpdate={setHud}
         onInteract={(target) => {
           soundEngine.playClick();
+          if (target.kind === 'house' && target.id) {
+            if (document.pointerLockElement) document.exitPointerLock();
+            if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
+              handleEnterOwnHouse(target.id, false);
+            } else {
+              setActiveHouseModalId(target.id);
+            }
+            return;
+          }
+          if (target.kind === 'house_exit') {
+            handleExitHouse();
+            return;
+          }
+          if (target.kind === 'house_pot' && target.id) {
+            if (document.pointerLockElement) document.exitPointerLock();
+            setActivePotId(target.id);
+            return;
+          }
+          if (target.kind === 'house_mixer' && target.id) {
+            if (document.pointerLockElement) document.exitPointerLock();
+            setActiveMixerId(target.id);
+            return;
+          }
           setActiveInteraction(target);
         }}
         onToggleTablet={() => {
@@ -1601,6 +2258,14 @@ export default function App() {
           isMultiplayer ? (rp) => setTradeTarget(rp) : undefined
         }
         onNearestMultiplayerChange={isMultiplayer ? setNearestMultiplayer : undefined}
+        activeHouseSessionRef={activeHouseSessionRef}
+        activeHouseFurnitureRef={activeHouseFurnitureRef}
+        placementToolRef={placementToolRef}
+        placeBeforeMeTriggerRef={placeBeforeMeTriggerRef}
+        teleportInteriorFloorRef={teleportInteriorFloorRef}
+        onPlaceFurnitureAt={handlePlaceFurnitureAt}
+        onMoveFurnitureAt={handleMoveFurnitureAt}
+        onRemoveFurnitureAt={handleRemoveFurniture}
       />
 
       {hudVisible && !isModalOpen && (
@@ -1609,9 +2274,9 @@ export default function App() {
         </div>
       )}
 
-      {hudVisible && <CompassStrip yaw={hud.playerYaw} />}
+      {hudVisible && !activeHouseSession && <CompassStrip yaw={hud.playerYaw} />}
 
-      {hudVisible && isMultiplayer && activeWorld && (
+      {hudVisible && !activeHouseSession && isMultiplayer && activeWorld && (
         <MultiplayerTopBar
           world={activeWorld}
           remotePlayers={remotePlayers}
@@ -1629,7 +2294,7 @@ export default function App() {
         />
       )}
 
-      {hudVisible && !isMultiplayer && (
+      {hudVisible && !activeHouseSession && !isMultiplayer && (
         <button
           onClick={() => {
             saveGameToStorage(gameStateRef.current);
@@ -1643,7 +2308,7 @@ export default function App() {
       )}
 
       {/* Top-Left Missions & Police Strip */}
-      {hudVisible && (
+      {hudVisible && !activeHouseSession && (
         <div className="pointer-events-none fixed left-4 top-4 z-20 flex max-w-[270px] flex-col gap-2">
           {activeMission && (
             <div className="rounded-lg border border-white/10 bg-zinc-950/78 px-3.5 py-2.5 shadow-xl">
@@ -1811,7 +2476,7 @@ export default function App() {
       )}
 
       {/* Minimap */}
-      {hudVisible && (
+      {hudVisible && !activeHouseSession && (
         <div className="fixed bottom-4 left-4 z-20 flex flex-col items-start gap-1">
           <Minimap
             playerX={hud.playerX}
@@ -1831,7 +2496,25 @@ export default function App() {
       {hudVisible && !isModalOpen && hud.nearestInteraction && (
         <div className="fixed bottom-28 left-1/2 z-20 -translate-x-1/2">
           <button
-            onClick={() => setActiveInteraction(hud.nearestInteraction)}
+            onClick={() => {
+              const target = hud.nearestInteraction!;
+              soundEngine.playClick();
+              if (target.kind === 'house' && target.id) {
+                if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
+                  handleEnterOwnHouse(target.id, false);
+                } else {
+                  setActiveHouseModalId(target.id);
+                }
+              } else if (target.kind === 'house_exit') {
+                handleExitHouse();
+              } else if (target.kind === 'house_pot' && target.id) {
+                setActivePotId(target.id);
+              } else if (target.kind === 'house_mixer' && target.id) {
+                setActiveMixerId(target.id);
+              } else {
+                setActiveInteraction(target);
+              }
+            }}
             className="flex items-center gap-3 rounded-lg border border-emerald-500/80 bg-zinc-950/90 px-4 py-2 text-left shadow-xl hover:bg-zinc-900"
           >
             <span className="font-mono-num rounded bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">
@@ -1846,7 +2529,7 @@ export default function App() {
       )}
 
       {/* Hotbar */}
-      {hudVisible ? (
+      {hudVisible && !activeHouseSession ? (
         <div className="fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
           <div className="flex items-center gap-2 text-[10px] font-medium text-zinc-300 drop-shadow">
             <span>
@@ -1960,14 +2643,14 @@ export default function App() {
             })}
           </div>
         </div>
-      ) : (
+      ) : !hudVisible ? (
         <button
           onClick={() => setHudVisible(true)}
           className="fixed bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-lg border border-zinc-800 bg-zinc-950/90 px-3 py-1.5 text-xs text-zinc-300 hover:text-white"
         >
           HUD einblenden (H)
         </button>
-      )}
+      ) : null}
 
       {/* Keybind Hints */}
       {hudVisible && (
@@ -2026,6 +2709,61 @@ export default function App() {
           onAtmTransfer={handleAtmTransfer}
           onDeliverOrder={handleDeliverOrder}
           onCartelAction={handleCartelAction}
+          onStartDistrictQuest={handleStartDistrictQuest}
+          onDefeatDistrictBenzie={handleDefeatDistrictBenzie}
+        />
+      )}
+
+      {/* House Purchase & 3D Preview Modal */}
+      {activeHouseModalId && (
+        <HouseModal
+          houseId={activeHouseModalId}
+          gameState={gameState}
+          isMultiplayer={isMultiplayer}
+          currentUserId={currentUser?.id}
+          worldMembers={worldMembers}
+          worldHouses={worldHouses}
+          onClose={() => setActiveHouseModalId(null)}
+          onBuyHouse={handleBuyHouse}
+          onEnterOwnHouse={handleEnterOwnHouse}
+          onVisitPlayerHouse={handleVisitPlayerHouse}
+          onSetVisitPermission={handleSetVisitPermission}
+        />
+      )}
+
+      {/* House Interior HUD, Furnishing, Blumentopf & Mixer */}
+      {activeHouseSession && (
+        <HouseInteriorHud
+          session={activeHouseSession}
+          gameState={gameState}
+          furniture={activeHouseFurniture}
+          currentFloor={hud.houseFloor ?? 0}
+          currentRoom={hud.houseRoom ?? 'Innenraum'}
+          placementTool={placementTool}
+          isOwner={
+            activeHouseSession.ownerUserId === 'solo' ||
+            (Boolean(currentUser?.id) && activeHouseSession.ownerUserId === currentUser?.id)
+          }
+          isMultiplayer={isMultiplayer}
+          currentUserId={currentUser?.id}
+          worldMembers={worldMembers}
+          activePotInstanceId={activePotId}
+          activeMixerInstanceId={activeMixerId}
+          onExitHouse={handleExitHouse}
+          onSelectFloor={(fl) => {
+            teleportInteriorFloorRef.current = fl;
+          }}
+          onChangePlacementTool={setPlacementTool}
+          onTriggerPlaceBeforeMe={() => {
+            placeBeforeMeTriggerRef.current += 1;
+          }}
+          onRemoveFurniture={handleRemoveFurniture}
+          onClosePotModal={() => setActivePotId(null)}
+          onCloseMixerModal={() => setActiveMixerId(null)}
+          onPlantSeed={handlePlantHousePot}
+          onHarvestPot={handleHarvestHousePot}
+          onRunMixer={handleRunHouseMixer}
+          onSetVisitPermission={handleSetVisitPermission}
         />
       )}
 
@@ -2050,6 +2788,9 @@ export default function App() {
           onHireStaff={handleHireStaff}
           onLaunderCash={handleLaunderCash}
           onTerritoryCampaign={handleTerritoryCampaign}
+          onStartDistrictQuest={handleStartDistrictQuest}
+          onDefeatDistrictBenzie={handleDefeatDistrictBenzie}
+          onOpenHouseModal={(hid) => setActiveHouseModalId(hid)}
           onManualSave={() => {
             if (isMultiplayer) {
               pushToast('Welt wird automatisch auf dem Server gespeichert!', 'success');
@@ -2067,6 +2808,7 @@ export default function App() {
             const fresh = createInitialGameState();
             gameStateRef.current = fresh;
             setGameState(fresh);
+            setActiveHouseSession(null);
             teleportTargetRef.current = { x: -13, z: -39.6 };
             setTabletOpen(false);
             pushToast('Neues Imperium gestartet.', 'info');
@@ -2080,12 +2822,17 @@ export default function App() {
           }}
           onFastTravel={(x, z) => {
             const targetDist = getDistrictAt(x, z);
-            if (!gameStateRef.current.territoryControl[targetDist]?.unlocked) {
-              pushToast(`${DISTRICTS[targetDist].name} ist noch gesperrt!`, 'warn');
-              return;
+            const businessUnlocked = isDistrictBusinessUnlocked(gameStateRef.current, targetDist);
+            if (activeHouseSessionRef.current) {
+              handleExitHouse();
             }
             teleportTargetRef.current = { x, z };
-            pushToast(`Schnellreise nach ${DISTRICTS[targetDist].name} abgeschlossen.`, 'info');
+            pushToast(
+              businessUnlocked
+                ? `Schnellreise nach ${DISTRICTS[targetDist].name} abgeschlossen.`
+                : `Schnellreise nach ${DISTRICTS[targetDist].name} (Erkundung frei · Handel noch gesperrt).`,
+              'info'
+            );
           }}
         />
       )}

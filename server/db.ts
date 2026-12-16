@@ -6,9 +6,12 @@ import {
   DISTRICTS,
   DISTRICT_ORDER,
   PROPERTIES,
+  createInitialDistrictQuests,
   createInitialGameState,
   createInitialTerritoryControl,
 } from '../src/game/gameData.ts';
+import { HOUSE_BY_ID, createInitialPlayerHouses } from '../src/game/housesData.ts';
+import type { DistrictId, DistrictQuestProgress, PlayerHouseState } from '../src/game/types.ts';
 import type {
   ChatMessageEntry,
   CityProgressPreset,
@@ -18,6 +21,7 @@ import type {
   SharedWorldState,
   UserAccount,
   WorldDifficulty,
+  WorldHouseInstance,
   WorldInviteEntry,
   WorldMemberSummary,
   WorldPreviewTheme,
@@ -124,6 +128,8 @@ db.exec(`
     stamina REAL NOT NULL,
     backpack_json TEXT NOT NULL,
     upgrades_json TEXT NOT NULL,
+    district_progress_json TEXT NOT NULL DEFAULT '{}',
+    houses_json TEXT NOT NULL DEFAULT '{}',
     vehicle_id TEXT,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (world_id, user_id)
@@ -139,6 +145,18 @@ db.exec(`
     created_at INTEGER NOT NULL
   );
 `);
+
+try {
+  db.exec(`ALTER TABLE world_player_states ADD COLUMN district_progress_json TEXT NOT NULL DEFAULT '{}'`);
+} catch {
+  // Column already exists
+}
+
+try {
+  db.exec(`ALTER TABLE world_player_states ADD COLUMN houses_json TEXT NOT NULL DEFAULT '{}'`);
+} catch {
+  // Column already exists
+}
 
 const AVATAR_PALETTE = [
   '#10b981',
@@ -543,6 +561,7 @@ export function buildInitialSharedWorldState(
     day: 1,
     timeOfDay: startingTime,
     properties: base.properties,
+    worldHouses: [],
     activeBatches: [],
     orders: base.orders,
     completedMissionIds: [],
@@ -926,6 +945,68 @@ export function respondWorldInvite(
 // WORLD STATE & PLAYER STATE PERSISTENCE
 // ==========================================
 
+export function mergePlayerHouses(
+  rawHouses: Partial<Record<string, PlayerHouseState>> | undefined
+): Record<string, PlayerHouseState> {
+  const base = createInitialPlayerHouses();
+  if (!rawHouses) return base;
+  for (const [id, def] of Object.entries(base)) {
+    const incoming = rawHouses[id];
+    const isStarter = Boolean(HOUSE_BY_ID[id]?.isStarterHouse);
+    if (incoming) {
+      base[id] = {
+        ...def,
+        ...incoming,
+        houseId: id,
+        owned: isStarter ? true : Boolean(incoming.owned),
+        purchasedAt: isStarter ? (incoming.purchasedAt ?? def.purchasedAt) : incoming.purchasedAt,
+        furniture: Array.isArray(incoming.furniture) ? incoming.furniture : [],
+        allowedVisitors: Array.isArray(incoming.allowedVisitors) ? incoming.allowedVisitors : [],
+        isPublicToWorld: Boolean(incoming.isPublicToWorld),
+      };
+    }
+  }
+  return base;
+}
+
+export function loadWorldHouses(worldId: string): WorldHouseInstance[] {
+  const rows = db
+    .prepare(
+      `SELECT wps.user_id, wps.houses_json, u.display_name, u.username
+       FROM world_player_states wps
+       JOIN users u ON u.id = wps.user_id
+       WHERE wps.world_id = ?`
+    )
+    .all(worldId);
+
+  const result: WorldHouseInstance[] = [];
+  for (const row of rows) {
+    let parsed: Partial<Record<string, PlayerHouseState>> = {};
+    try {
+      if (row.houses_json) {
+        parsed = JSON.parse(String(row.houses_json)) as Partial<Record<string, PlayerHouseState>>;
+      }
+    } catch {
+      parsed = {};
+    }
+    const merged = mergePlayerHouses(parsed);
+    const ownerName = String(row.display_name || row.username || 'Spieler');
+    const ownerUserId = String(row.user_id);
+    for (const h of Object.values(merged)) {
+      if (!h.owned) continue;
+      result.push({
+        houseId: h.houseId,
+        ownerUserId,
+        ownerName,
+        furniture: h.furniture,
+        allowedVisitors: h.allowedVisitors,
+        isPublicToWorld: Boolean(h.isPublicToWorld),
+      });
+    }
+  }
+  return result;
+}
+
 export function loadSharedWorldState(worldId: string): SharedWorldState {
   const row = db
     .prepare('SELECT shared_state_json FROM world_states WHERE world_id = ?')
@@ -936,6 +1017,7 @@ export function loadSharedWorldState(worldId: string): SharedWorldState {
       (w ? String(w.city_progress) : 'neu') as CityProgressPreset,
       (w ? String(w.difficulty) : 'normal') as WorldDifficulty
     );
+    fresh.worldHouses = loadWorldHouses(worldId);
     saveSharedWorldState(worldId, fresh);
     return fresh;
   }
@@ -947,6 +1029,7 @@ export function loadSharedWorldState(worldId: string): SharedWorldState {
   }
   // Reset lingering drivers on cold load
   parsed.vehicles = parsed.vehicles.map((v) => ({ ...v, driverUserId: null, driverName: null }));
+  parsed.worldHouses = loadWorldHouses(worldId);
   return parsed;
 }
 
@@ -962,10 +1045,53 @@ export function saveSharedWorldState(worldId: string, shared: SharedWorldState):
 
 export function loadOrCreatePlayerWorldState(worldId: string, user: UserAccount): PlayerWorldState {
   const role = getMemberRole(worldId, user.id) ?? 'mitglied';
+  const worldRow = db.prepare('SELECT starting_cash, city_progress FROM worlds WHERE id = ?').get(worldId);
+  const startCash = worldRow ? Number(worldRow.starting_cash) : 280;
+  const cityProgress = (worldRow ? String(worldRow.city_progress) : 'neu') as CityProgressPreset;
+
   const row = db
     .prepare('SELECT * FROM world_player_states WHERE world_id = ? AND user_id = ?')
     .get(worldId, user.id);
   if (row) {
+    const baseQuests = createInitialDistrictQuests(cityProgress);
+    let parsedQuests: Partial<Record<DistrictId, DistrictQuestProgress>> = {};
+    try {
+      if (row.district_progress_json) {
+        parsedQuests = JSON.parse(String(row.district_progress_json)) as Partial<
+          Record<DistrictId, DistrictQuestProgress>
+        >;
+      }
+    } catch {
+      parsedQuests = {};
+    }
+    const mergedQuests = { ...baseQuests };
+    for (const id of DISTRICT_ORDER) {
+      if (parsedQuests[id]) {
+        const pq = parsedQuests[id]!;
+        const isUnlocked = Boolean(pq.unlocked && pq.benzieDefeated);
+        mergedQuests[id] = {
+          ...baseQuests[id],
+          ...pq,
+          unlocked: id === 'downtown' ? true : isUnlocked,
+          status:
+            id === 'downtown' || isUnlocked
+              ? 'unlocked'
+              : pq.status === 'boss_ready' || pq.status === 'quest_active'
+                ? pq.status
+                : 'explorable',
+        };
+      }
+    }
+
+    let parsedHouses: Partial<Record<string, PlayerHouseState>> = {};
+    try {
+      if (row.houses_json) {
+        parsedHouses = JSON.parse(String(row.houses_json)) as Partial<Record<string, PlayerHouseState>>;
+      }
+    } catch {
+      parsedHouses = {};
+    }
+
     return {
       userId: user.id,
       username: user.username,
@@ -985,13 +1111,13 @@ export function loadOrCreatePlayerWorldState(worldId: string, user: UserAccount)
       stamina: Number(row.stamina),
       backpack: JSON.parse(String(row.backpack_json)) as Record<string, number>,
       upgrades: JSON.parse(String(row.upgrades_json)) as Record<string, number>,
+      districtQuests: mergedQuests,
+      houses: mergePlayerHouses(parsedHouses),
+      houseSession: null,
       vehicleId: null,
     };
   }
 
-  const worldRow = db.prepare('SELECT starting_cash, city_progress FROM worlds WHERE id = ?').get(worldId);
-  const startCash = worldRow ? Number(worldRow.starting_cash) : 280;
-  const cityProgress = worldRow ? String(worldRow.city_progress) : 'neu';
   const startLevel = cityProgress === 'voll' ? 4 : cityProgress === 'erweitert' ? 2 : 1;
 
   const initial: PlayerWorldState = {
@@ -1016,6 +1142,9 @@ export function loadOrCreatePlayerWorldState(worldId: string, user: UserAccount)
       samen_gruen: 1,
     },
     upgrades: {},
+    districtQuests: createInitialDistrictQuests(cityProgress),
+    houses: createInitialPlayerHouses(),
+    houseSession: null,
     vehicleId: null,
   };
   savePlayerWorldState(worldId, initial);
@@ -1028,8 +1157,8 @@ export function savePlayerWorldState(worldId: string, ps: PlayerWorldState): voi
     `INSERT INTO world_player_states (
       world_id, user_id, pos_x, pos_y, pos_z, yaw,
       cash, bank, xp, level, heat, wanted_stars, stamina,
-      backpack_json, upgrades_json, vehicle_id, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      backpack_json, upgrades_json, district_progress_json, houses_json, vehicle_id, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(world_id, user_id) DO UPDATE SET
       pos_x = excluded.pos_x,
       pos_y = excluded.pos_y,
@@ -1044,6 +1173,8 @@ export function savePlayerWorldState(worldId: string, ps: PlayerWorldState): voi
       stamina = excluded.stamina,
       backpack_json = excluded.backpack_json,
       upgrades_json = excluded.upgrades_json,
+      district_progress_json = excluded.district_progress_json,
+      houses_json = excluded.houses_json,
       vehicle_id = excluded.vehicle_id,
       updated_at = excluded.updated_at`
   ).run(
@@ -1062,6 +1193,8 @@ export function savePlayerWorldState(worldId: string, ps: PlayerWorldState): voi
     ps.stamina,
     JSON.stringify(ps.backpack),
     JSON.stringify(ps.upgrades),
+    JSON.stringify(ps.districtQuests ?? createInitialDistrictQuests('neu')),
+    JSON.stringify(ps.houses ?? createInitialPlayerHouses()),
     ps.vehicleId,
     now
   );

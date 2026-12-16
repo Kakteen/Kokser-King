@@ -95,6 +95,12 @@ const engine = new WorldEngine({
   emitPlayerSync: (worldId, userId, player) => {
     io.to(`user:${userId}`).emit('world:player_sync', { worldId, playerState: player });
   },
+  emitPresenceUpdated: (worldId) => {
+    io.to(`world:${worldId}`).emit('world:presence', {
+      worldId,
+      players: engine.getRemotePresenceList(worldId),
+    });
+  },
   emitToastToUser: (worldId, userId, text, tone) => {
     io.to(`user:${userId}`).emit('world:toast', { worldId, text, tone });
   },
@@ -728,6 +734,7 @@ io.on('connection', (socket) => {
         level: p.level,
         wantedStars: p.wantedStars,
         vehicleId: p.vehicleId,
+        houseSession: p.houseSession ?? null,
         moving: Boolean(payload.moving),
       });
     }

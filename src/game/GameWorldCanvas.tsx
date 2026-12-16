@@ -25,7 +25,21 @@ import {
   getDistrictAt,
 } from './gameData';
 import { soundEngine } from './audio';
-import { getActiveScheduleSlot } from './gameLogic';
+import {
+  FURNITURE_CATALOG,
+  HOUSE_BY_ID,
+  HOUSES,
+  clampInsideHouse,
+} from './housesData';
+import {
+  HouseExteriorRig,
+  HouseInteriorBuild,
+  createFurnitureMesh,
+  createHouseExteriorGroup,
+  createHouseInteriorGroup,
+  updateHouseExteriorRigStatus,
+} from './houseModels';
+import { getActiveScheduleSlot, isDistrictBusinessUnlocked } from './gameLogic';
 import { createHarborWaterMaterial, createProceduralTextures, createSkyDomeMaterial } from './materials';
 import {
   CartelSuvRig,
@@ -63,7 +77,22 @@ import {
   createWaterTower,
 } from './models';
 import type { RemotePlayerPresence, WorldVehicleState } from './multiplayerTypes';
-import { DistrictId, GameState, InteractionTarget, MinimapEntity, RuntimeHudSnapshot } from './types';
+import {
+  DistrictId,
+  GameState,
+  HouseSessionState,
+  InteractionTarget,
+  MinimapEntity,
+  PlacedFurnitureItem,
+  RuntimeHudSnapshot,
+} from './types';
+
+export interface PlacementToolState {
+  itemId: string | null;
+  rotY: number;
+  deleteMode: boolean;
+  movingInstanceId: string | null;
+}
 
 interface GameWorldCanvasProps {
   gameStateRef: React.MutableRefObject<GameState>;
@@ -103,6 +132,14 @@ interface GameWorldCanvasProps {
     nearestVehicle: WorldVehicleState | null;
     nearestPlayer: RemotePlayerPresence | null;
   }) => void;
+  activeHouseSessionRef?: React.MutableRefObject<HouseSessionState | null>;
+  activeHouseFurnitureRef?: React.MutableRefObject<PlacedFurnitureItem[]>;
+  placementToolRef?: React.MutableRefObject<PlacementToolState>;
+  placeBeforeMeTriggerRef?: React.MutableRefObject<number>;
+  teleportInteriorFloorRef?: React.MutableRefObject<number | null>;
+  onPlaceFurnitureAt?: (itemId: string, x: number, y: number, z: number, rotY: number, floor: number) => void;
+  onMoveFurnitureAt?: (instanceId: string, x: number, y: number, z: number, rotY: number, floor: number) => void;
+  onRemoveFurnitureAt?: (instanceId: string) => void;
 }
 
 // Pre-allocated math helpers outside the render loop (zero GC)
@@ -173,6 +210,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
   onVehicleMoveEmit,
   onTradeWithPlayer,
   onNearestMultiplayerChange,
+  activeHouseSessionRef,
+  activeHouseFurnitureRef,
+  placementToolRef,
+  placeBeforeMeTriggerRef,
+  teleportInteriorFloorRef,
+  onPlaceFurnitureAt,
+  onMoveFurnitureAt,
+  onRemoveFurnitureAt,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const modalOpenRef = useRef(isModalOpen);
@@ -196,6 +241,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     onVehicleMoveEmit,
     onTradeWithPlayer,
     onNearestMultiplayerChange,
+    onPlaceFurnitureAt,
+    onMoveFurnitureAt,
+    onRemoveFurnitureAt,
   });
   callbacksRef.current = {
     onHudUpdate,
@@ -215,6 +263,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     onVehicleMoveEmit,
     onTradeWithPlayer,
     onNearestMultiplayerChange,
+    onPlaceFurnitureAt,
+    onMoveFurnitureAt,
+    onRemoveFurnitureAt,
   };
 
   useEffect(() => {
@@ -264,15 +315,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     pmremGenerator.dispose();
 
+    const cityWorldGroup = new THREE.Group();
+    scene.add(cityWorldGroup);
+
+    const interiorWorldGroup = new THREE.Group();
+    interiorWorldGroup.visible = false;
+    scene.add(interiorWorldGroup);
+
+    const furnitureGroup = new THREE.Group();
+    interiorWorldGroup.add(furnitureGroup);
+
     // 3. Textures, Sky Dome & Harbor Water
     const textures = createProceduralTextures(renderer.capabilities.getMaxAnisotropy());
     const { material: waterMat, uniforms: waterUniforms } = createHarborWaterMaterial();
     const { material: skyDomeMat, uniforms: skyUniforms } = createSkyDomeMaterial();
     const skyDome = new THREE.Mesh(new THREE.SphereGeometry(760, 32, 20), skyDomeMat);
-    scene.add(skyDome);
+    cityWorldGroup.add(skyDome);
 
     // Distant Pacific Northwest Mountain Ring
-    scene.add(createMountainRing());
+    cityWorldGroup.add(createMountainRing());
 
     // 4. Lighting Rig (Golden-hour sunset sun + violet twilight Hemisphere + night accents)
     const hemiLight = new THREE.HemisphereLight('#a78bfa', '#3b2d2b', 0.8);
@@ -311,7 +372,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     outerTerrain.rotation.x = -Math.PI / 2;
     outerTerrain.position.y = -0.06;
     outerTerrain.receiveShadow = true;
-    scene.add(outerTerrain);
+    cityWorldGroup.add(outerTerrain);
 
     // Playable city concrete sidewalk base (560m x 560m)
     const cityFloor = new THREE.Mesh(
@@ -325,24 +386,24 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityFloor.rotation.x = -Math.PI / 2;
     cityFloor.position.y = 0;
     cityFloor.receiveShadow = true;
-    scene.add(cityFloor);
+    cityWorldGroup.add(cityFloor);
 
     // Harbor ocean water surrounding the South & West waterfront
     const waterSouth = new THREE.Mesh(new THREE.PlaneGeometry(1250, 260, 32, 16), waterMat);
     waterSouth.rotation.x = -Math.PI / 2;
     waterSouth.position.set(0, -0.35, WORLD_HALF_SIZE + 130);
-    scene.add(waterSouth);
+    cityWorldGroup.add(waterSouth);
 
     const waterWest = new THREE.Mesh(new THREE.PlaneGeometry(260, 760, 16, 24), waterMat);
     waterWest.rotation.x = -Math.PI / 2;
     waterWest.position.set(-WORLD_HALF_SIZE - 130, -0.35, 35);
-    scene.add(waterWest);
+    cityWorldGroup.add(waterWest);
 
     // Dock quay edge wall along harbor waterfront
     const quayMat = new THREE.MeshStandardMaterial({ color: '#44403c', roughness: 0.85, metalness: 0.1 });
     const quaySouth = new THREE.Mesh(new THREE.BoxGeometry(WORLD_HALF_SIZE * 2 + 4, 0.9, 1.8), quayMat);
     quaySouth.position.set(0, 0.25, WORLD_HALF_SIZE + 0.9);
-    scene.add(quaySouth);
+    cityWorldGroup.add(quaySouth);
 
     // Asphalt Roads (glossy/specular sunset sheen, elevated slightly by +0.025 to prevent Z-fighting)
     for (const r of ROADS) {
@@ -366,7 +427,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         mesh.geometry = new THREE.PlaneGeometry(r.d, r.w);
       }
       mesh.receiveShadow = true;
-      scene.add(mesh);
+      cityWorldGroup.add(mesh);
     }
 
     // Raised Sidewalk Curbs along the primary avenues
@@ -375,7 +436,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const curb = new THREE.Mesh(new THREE.BoxGeometry(544, 0.14, 0.35), curbMat);
       curb.position.set(0, 0.07, cz);
       curb.receiveShadow = true;
-      scene.add(curb);
+      cityWorldGroup.add(curb);
     }
 
     // Zebra Crosswalks at key intersections & Altstadt avenue
@@ -404,14 +465,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       cwMesh.rotation.x = -Math.PI / 2;
       cwMesh.rotation.z = cw.rotY;
       cwMesh.position.set(cw.x, 0.04, cw.z);
-      scene.add(cwMesh);
+      cityWorldGroup.add(cwMesh);
     }
 
     // 6. Buildings & Property Door Beacons
     const neonMeshes: THREE.Mesh[] = [];
     for (const b of ALL_BUILDINGS) {
       const built = createBuildingGroup(b, textures);
-      scene.add(built.group);
+      cityWorldGroup.add(built.group);
       neonMeshes.push(...built.neonMeshes);
     }
 
@@ -426,7 +487,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.35, 28), ringMat);
       ring.rotation.x = -Math.PI / 2;
       ring.position.set(prop.doorPos.x, 0.04, prop.doorPos.z);
-      scene.add(ring);
+      cityWorldGroup.add(ring);
       propertyRings[prop.id] = ring;
 
       // Vertical glowing pillar so properties are easy to spot from streets
@@ -435,7 +496,18 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         new THREE.MeshBasicMaterial({ color: prop.accentColor, transparent: true, opacity: 0.45 })
       );
       pillar.position.set(prop.doorPos.x, 1.15, prop.doorPos.z);
-      scene.add(pillar);
+      cityWorldGroup.add(pillar);
+    }
+
+    // 6b. Per-District Purchasable Houses (Exterior Architecture + ZU VERKAUFEN Signs)
+    const houseExteriorRigs: Record<string, HouseExteriorRig> = {};
+    for (const h of HOUSES) {
+      const owned = Boolean(h.isStarterHouse || gameStateRef.current.houses?.[h.id]?.owned);
+      const unlocked = isDistrictBusinessUnlocked(gameStateRef.current, h.district);
+      const status: 'owned' | 'available' | 'locked' = owned ? 'owned' : unlocked ? 'available' : 'locked';
+      const rig = createHouseExteriorGroup(h, textures, status);
+      cityWorldGroup.add(rig.group);
+      houseExteriorRigs[h.id] = rig;
     }
 
     // Visible District Border Gates (barrier arm opens when adjacent districts unlock)
@@ -443,13 +515,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       DISTRICT_GATES.map((g) => {
         const label = `${DISTRICTS[g.districtA].name} / ${DISTRICTS[g.districtB].name}`;
         const rig = createDistrictGate(g.x, g.z, g.rotY, label);
-        scene.add(rig.group);
+        cityWorldGroup.add(rig.group);
         return { def: g, rig };
       });
 
     // 7. Landmark Water Towers, Utility Poles, Benches, Parked Cars, Containers, ATMs, Streetlamps & Pines
-    scene.add(createWaterTower(-72, -88, textures.waterTower));
-    scene.add(createWaterTower(86, 178, textures.waterTower));
+    cityWorldGroup.add(createWaterTower(-72, -88, textures.waterTower));
+    cityWorldGroup.add(createWaterTower(86, 178, textures.waterTower));
 
     const poleCoords: [number, number][] = [
       [-12, -41.2], [-34, -41.2], [-56, -41.2], [-78, -41.2],
@@ -459,19 +531,19 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       [154, -41.2], [202, -41.2], [154, 41.2], [202, 41.2], [244, 41.2],
     ];
     for (const [px, pz] of poleCoords) {
-      scene.add(createUtilityPole(px, pz));
+      cityWorldGroup.add(createUtilityPole(px, pz));
     }
-    scene.add(createPowerLines(poleCoords.slice(0, 4)));
-    scene.add(createPowerLines(poleCoords.slice(4, 8)));
+    cityWorldGroup.add(createPowerLines(poleCoords.slice(0, 4)));
+    cityWorldGroup.add(createPowerLines(poleCoords.slice(4, 8)));
 
     // 7b. European Roundabouts at Major Intersections (Kreisverkehre)
-    scene.add(createRoundabout(-46, -46, 6.8, textures, 'fountain')); // Downtown Plaza
-    scene.add(createRoundabout(46, -46, 6.8, textures, 'obelisk'));   // Financial Hub
-    scene.add(createRoundabout(-190, -46, 6.8, textures, 'garden'));  // Vorstadt Green
-    scene.add(createRoundabout(190, 46, 6.8, textures, 'fountain'));   // Benzie Plaza
+    cityWorldGroup.add(createRoundabout(-46, -46, 6.8, textures, 'fountain')); // Downtown Plaza
+    cityWorldGroup.add(createRoundabout(46, -46, 6.8, textures, 'obelisk'));   // Financial Hub
+    cityWorldGroup.add(createRoundabout(-190, -46, 6.8, textures, 'garden'));  // Vorstadt Green
+    cityWorldGroup.add(createRoundabout(190, 46, 6.8, textures, 'fountain'));   // Benzie Plaza
 
     // 7c. Lush Organic City Park in Vorstadt (Natural Pond, Walkways, Benches & Shrubbery)
-    scene.add(createCityPark(-190, -104, 44, 44, textures, waterMat));
+    cityWorldGroup.add(createCityPark(-190, -104, 44, 44, textures, waterMat));
 
     // 7d. Dynamic Traffic Lights with Overhead Gantries at Main Crossings
     const trafficLights: TrafficLightRig[] = [
@@ -485,56 +557,56 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       createTrafficLight(0, 40, Math.PI),
     ];
     for (const tl of trafficLights) {
-      scene.add(tl.group);
+      cityWorldGroup.add(tl.group);
     }
     let trafficLightTimer = 0;
 
     // 7e. Modern Glass Bus Stops along Avenues
-    scene.add(createBusStop(-32, -40.6, 0));
-    scene.add(createBusStop(-170, -40.6, 0));
-    scene.add(createBusStop(-170, 51.4, Math.PI));
-    scene.add(createBusStop(32, -40.6, 0));
-    scene.add(createBusStop(-32, 51.4, Math.PI));
-    scene.add(createBusStop(170, -40.6, 0));
+    cityWorldGroup.add(createBusStop(-32, -40.6, 0));
+    cityWorldGroup.add(createBusStop(-170, -40.6, 0));
+    cityWorldGroup.add(createBusStop(-170, 51.4, Math.PI));
+    cityWorldGroup.add(createBusStop(32, -40.6, 0));
+    cityWorldGroup.add(createBusStop(-32, 51.4, Math.PI));
+    cityWorldGroup.add(createBusStop(170, -40.6, 0));
 
     // 7f. Cast-Iron Municipal Fire Hydrants
-    scene.add(createFireHydrant(-28, -41.2));
-    scene.add(createFireHydrant(-74, -41.2));
-    scene.add(createFireHydrant(-112, -41.2));
-    scene.add(createFireHydrant(28, -41.2));
-    scene.add(createFireHydrant(74, -41.2));
-    scene.add(createFireHydrant(-28, 50.8));
-    scene.add(createFireHydrant(162, -41.2));
-    scene.add(createFireHydrant(212, 50.8));
+    cityWorldGroup.add(createFireHydrant(-28, -41.2));
+    cityWorldGroup.add(createFireHydrant(-74, -41.2));
+    cityWorldGroup.add(createFireHydrant(-112, -41.2));
+    cityWorldGroup.add(createFireHydrant(28, -41.2));
+    cityWorldGroup.add(createFireHydrant(74, -41.2));
+    cityWorldGroup.add(createFireHydrant(-28, 50.8));
+    cityWorldGroup.add(createFireHydrant(162, -41.2));
+    cityWorldGroup.add(createFireHydrant(212, 50.8));
 
     // 7g. Street Electrical Utility Cabinets (Power Boxes)
-    scene.add(createPowerBox(-18, -41.4, 0));
-    scene.add(createPowerBox(-82, -41.4, 0));
-    scene.add(createPowerBox(18, -41.4, 0));
-    scene.add(createPowerBox(-18, 51.2, Math.PI));
-    scene.add(createPowerBox(164, 51.2, Math.PI));
+    cityWorldGroup.add(createPowerBox(-18, -41.4, 0));
+    cityWorldGroup.add(createPowerBox(-82, -41.4, 0));
+    cityWorldGroup.add(createPowerBox(18, -41.4, 0));
+    cityWorldGroup.add(createPowerBox(-18, 51.2, Math.PI));
+    cityWorldGroup.add(createPowerBox(164, 51.2, Math.PI));
 
     // 7h. Official Traffic Signs (STOP & 50 km/h Speed Limit)
-    scene.add(createTrafficSign(-42, -40.5, 0, 'stop', textures));
-    scene.add(createTrafficSign(-50, -51.5, Math.PI, 'stop', textures));
-    scene.add(createTrafficSign(42, -40.5, 0, 'stop', textures));
-    scene.add(createTrafficSign(-20, -41.2, 0, 'speed50', textures));
-    scene.add(createTrafficSign(20, -41.2, 0, 'speed50', textures));
-    scene.add(createTrafficSign(150, -41.2, 0, 'speed50', textures));
-    scene.add(createTrafficSign(-150, -41.2, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(-42, -40.5, 0, 'stop', textures));
+    cityWorldGroup.add(createTrafficSign(-50, -51.5, Math.PI, 'stop', textures));
+    cityWorldGroup.add(createTrafficSign(42, -40.5, 0, 'stop', textures));
+    cityWorldGroup.add(createTrafficSign(-20, -41.2, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(20, -41.2, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(150, -41.2, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(-150, -41.2, 0, 'speed50', textures));
 
     // 7i. Cast-Iron City Sewer Manhole Covers embedded in Asphalt
-    scene.add(createManhole(-46, -42, textures));
-    scene.add(createManhole(-46, -50, textures));
-    scene.add(createManhole(46, -42, textures));
-    scene.add(createManhole(-96, -46, textures));
-    scene.add(createManhole(0, -46, textures));
-    scene.add(createManhole(-140, -46, textures));
-    scene.add(createManhole(-190, -46, textures));
-    scene.add(createManhole(190, 46, textures));
+    cityWorldGroup.add(createManhole(-46, -42, textures));
+    cityWorldGroup.add(createManhole(-46, -50, textures));
+    cityWorldGroup.add(createManhole(46, -42, textures));
+    cityWorldGroup.add(createManhole(-96, -46, textures));
+    cityWorldGroup.add(createManhole(0, -46, textures));
+    cityWorldGroup.add(createManhole(-140, -46, textures));
+    cityWorldGroup.add(createManhole(-190, -46, textures));
+    cityWorldGroup.add(createManhole(190, 46, textures));
 
     // 7j. Diverse Organic Trees (Broadleaf Oaks, White Birches, Mediterranean Palms)
-    scene.add(
+    cityWorldGroup.add(
       createDiverseTrees([
         // Downtown & Vorstadt Avenues (Oaks & Birches)
         { x: -38, z: -38, type: 'oak' },
@@ -564,32 +636,32 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     );
 
     // Street Benches & Ribbed Trash Cans along avenues across all districts
-    scene.add(createStreetBench(-20, -40.2, 0));
-    scene.add(createTrashCan(-22.4, -40.2));
-    scene.add(createStreetBench(-62, -51.6, Math.PI));
-    scene.add(createTrashCan(-59.5, -51.6));
-    scene.add(createStreetBench(-160, -40.2, 0));
-    scene.add(createTrashCan(-162.5, -40.2));
-    scene.add(createStreetBench(22, -40.2, 0));
-    scene.add(createStreetBench(172, -40.2, 0));
-    scene.add(createStreetBench(172, 51.6, Math.PI));
-    scene.add(createTrashCan(174.5, 51.6));
+    cityWorldGroup.add(createStreetBench(-20, -40.2, 0));
+    cityWorldGroup.add(createTrashCan(-22.4, -40.2));
+    cityWorldGroup.add(createStreetBench(-62, -51.6, Math.PI));
+    cityWorldGroup.add(createTrashCan(-59.5, -51.6));
+    cityWorldGroup.add(createStreetBench(-160, -40.2, 0));
+    cityWorldGroup.add(createTrashCan(-162.5, -40.2));
+    cityWorldGroup.add(createStreetBench(22, -40.2, 0));
+    cityWorldGroup.add(createStreetBench(172, -40.2, 0));
+    cityWorldGroup.add(createStreetBench(172, 51.6, Math.PI));
+    cityWorldGroup.add(createTrashCan(174.5, 51.6));
 
     // Parked Civilian Sedans & Cartel Vehicles along curbs
-    scene.add(createParkedSedan(-54, -48.6, Math.PI / 2, '#1f2937', textures.contactShadow));
-    scene.add(createParkedSedan(28, -42.6, -Math.PI / 2, '#7f1d1d', textures.contactShadow));
-    scene.add(createParkedSedan(-38, 42.6, Math.PI / 2, '#334155', textures.contactShadow));
-    scene.add(createParkedSedan(-210, -42.6, Math.PI / 2, '#166534', textures.contactShadow));
-    scene.add(createParkedSedan(-210, 42.6, -Math.PI / 2, '#9a3412', textures.contactShadow));
-    scene.add(createParkedSedan(180, -42.6, -Math.PI / 2, '#581c87', textures.contactShadow));
-    scene.add(createParkedSedan(218, 52.6, -Math.PI / 2, '#450a0a', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-54, -48.6, Math.PI / 2, '#1f2937', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(28, -42.6, -Math.PI / 2, '#7f1d1d', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-38, 42.6, Math.PI / 2, '#334155', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-210, -42.6, Math.PI / 2, '#166534', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-210, 42.6, -Math.PI / 2, '#9a3412', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(180, -42.6, -Math.PI / 2, '#581c87', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(218, 52.6, -Math.PI / 2, '#450a0a', textures.contactShadow));
 
     for (const c of SHIPPING_CONTAINERS) {
-      scene.add(createShippingContainer(c.x, c.z, c.rotY, c.color, textures.corrugated));
+      cityWorldGroup.add(createShippingContainer(c.x, c.z, c.rotY, c.color, textures.corrugated));
     }
 
     for (const atm of ATM_POINTS) {
-      scene.add(createAtmTerminal(atm.x, atm.z));
+      cityWorldGroup.add(createAtmTerminal(atm.x, atm.z));
     }
 
     const lampBulbs: THREE.MeshStandardMaterial[] = [];
@@ -609,7 +681,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     ];
     for (const [lx, lz] of lampCoords) {
       const lamp = createStreetLamp(lx, lz, textures.sunHalo);
-      scene.add(lamp.group);
+      cityWorldGroup.add(lamp.group);
       lampBulbs.push(lamp.bulbMat);
       lampHalos.push(lamp.haloMat);
     }
@@ -645,7 +717,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       { x: 158, z: 56 },
       { x: 204, z: 56 }
     );
-    scene.add(createTreeInstances(treePositions));
+    cityWorldGroup.add(createTreeInstances(treePositions));
 
     // Order Pickup Drop Beacon (repositioned to nearest active order)
     const orderBeacon = new THREE.Mesh(
@@ -659,7 +731,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     );
     orderBeacon.position.set(0, 1.6, 0);
     orderBeacon.visible = false;
-    scene.add(orderBeacon);
+    cityWorldGroup.add(orderBeacon);
 
     // 8. Player Actor (scenic Altstadt golden-hour avenue spawn looking West toward sunset & water tower)
     const playerRig = createCharacterRig({
@@ -719,7 +791,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       rig.group.position.set(s.pos.x, 0, s.pos.z);
-      scene.add(rig.group);
+      cityWorldGroup.add(rig.group);
       return { id: s.id, rig, x: s.pos.x, z: s.pos.z };
     });
 
@@ -741,7 +813,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       rig.group.position.set(startSlot.x, 0, startSlot.z);
-      scene.add(rig.group);
+      cityWorldGroup.add(rig.group);
       return {
         def,
         rig,
@@ -777,7 +849,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       if (route.isCar) {
         const carRig = createPoliceCarRig(textures.contactShadow);
         carRig.group.position.set(start.x, 0, start.z);
-        scene.add(carRig.group);
+        cityWorldGroup.add(carRig.group);
         return {
           id: route.id,
           isCar: true,
@@ -804,7 +876,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       footRig.group.position.set(start.x, 0, start.z);
-      scene.add(footRig.group);
+      cityWorldGroup.add(footRig.group);
       return {
         id: route.id,
         isCar: false,
@@ -835,7 +907,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       rig.group.position.set(def.pos.x, 0, def.pos.z);
-      scene.add(rig.group);
+      cityWorldGroup.add(rig.group);
       return { def, rig, x: def.pos.x, z: def.pos.z };
     });
 
@@ -858,7 +930,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       if (route.isVehicle) {
         const suvRig = createCartelSuvRig(textures.contactShadow);
         suvRig.group.position.set(start.x, 0, start.z);
-        scene.add(suvRig.group);
+        cityWorldGroup.add(suvRig.group);
         return {
           id: route.id,
           isVehicle: true,
@@ -880,7 +952,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       guardRig.group.position.set(start.x, 0, start.z);
-      scene.add(guardRig.group);
+      cityWorldGroup.add(guardRig.group);
       return {
         id: route.id,
         isVehicle: false,
@@ -893,6 +965,33 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         guardRig,
       };
     });
+
+    // 11d. Interior World Runtime State (loaded dynamically when entering any house)
+    let loadedHouseKey: string | null = null;
+    let loadedHouseId: string | null = null;
+    let interiorBuild: HouseInteriorBuild | null = null;
+    let savedOutdoorPos: { x: number; y: number; z: number; yaw: number } | null = null;
+    const furnitureMeshMap = new Map<
+      string,
+      {
+        group: THREE.Group;
+        itemId: string;
+        x: number;
+        y: number;
+        z: number;
+        rotY: number;
+        hasPlant: boolean;
+        plantedAt: number;
+      }
+    >();
+    let lastPlantRefreshMs = 0;
+    let placementGhost: { itemId: string; mesh: THREE.Group } | null = null;
+    let ghostTargetPos = { x: 0, y: 0, z: 0, floor: 0 };
+    let lastPlaceBeforeMeTrigger = placeBeforeMeTriggerRef?.current ?? 0;
+    const interiorRaycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2(0, 0);
+    let hasHoverPointer = false;
+    let downMousePos = { x: 0, y: 0 };
 
     if (!isSoftwareGl) {
       renderer.compile(scene, camera);
@@ -980,17 +1079,80 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       isDraggingLook = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
-      if (e.target === renderer.domElement && document.pointerLockElement !== renderer.domElement) {
+      downMousePos = { x: e.clientX, y: e.clientY };
+
+      const pTool = placementToolRef?.current;
+      const inBuildMode = Boolean(
+        activeHouseSessionRef?.current &&
+          !activeHouseSessionRef.current.isPreviewOnly &&
+          pTool &&
+          (pTool.itemId || pTool.movingInstanceId || pTool.deleteMode)
+      );
+      if (
+        !inBuildMode &&
+        e.target === renderer.domElement &&
+        document.pointerLockElement !== renderer.domElement
+      ) {
         renderer.domElement.requestPointerLock?.();
       }
     };
 
-    const onMouseUp = () => {
+    const onMouseUp = (e: MouseEvent) => {
+      const wasDragging = Math.hypot(e.clientX - downMousePos.x, e.clientY - downMousePos.y) > 6;
       isDraggingLook = false;
+
+      if (modalOpenRef.current || wasDragging || e.button !== 0 || e.target !== renderer.domElement) {
+        return;
+      }
+      const session = activeHouseSessionRef?.current;
+      const pTool = placementToolRef?.current;
+      if (!session || session.isPreviewOnly || !pTool) return;
+
+      if (pTool.itemId) {
+        callbacksRef.current.onPlaceFurnitureAt?.(
+          pTool.itemId,
+          ghostTargetPos.x,
+          ghostTargetPos.y,
+          ghostTargetPos.z,
+          pTool.rotY,
+          ghostTargetPos.floor
+        );
+      } else if (pTool.movingInstanceId) {
+        callbacksRef.current.onMoveFurnitureAt?.(
+          pTool.movingInstanceId,
+          ghostTargetPos.x,
+          ghostTargetPos.y,
+          ghostTargetPos.z,
+          pTool.rotY,
+          ghostTargetPos.floor
+        );
+      } else if (pTool.deleteMode) {
+        // Remove nearest placed item near target spot
+        const items = activeHouseFurnitureRef?.current ?? [];
+        let bestId: string | null = null;
+        let bestD = 2.6;
+        for (const it of items) {
+          if (it.floor !== ghostTargetPos.floor) continue;
+          const d = Math.hypot(it.x - ghostTargetPos.x, it.z - ghostTargetPos.z);
+          if (d < bestD) {
+            bestD = d;
+            bestId = it.instanceId;
+          }
+        }
+        if (bestId) {
+          callbacksRef.current.onRemoveFurnitureAt?.(bestId);
+        }
+      }
     };
 
     const onMouseMove = (e: MouseEvent) => {
       if (modalOpenRef.current) return;
+      const rect = renderer.domElement.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        hasHoverPointer = true;
+      }
       if (document.pointerLockElement === renderer.domElement) {
         playerState.yaw -= e.movementX * 0.0026;
         playerState.pitch = THREE.MathUtils.clamp(playerState.pitch + e.movementY * 0.0022, -0.35, 1.05);
@@ -1121,13 +1283,91 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         _unlockedMap[did] = Boolean(state.territoryControl[did]?.unlocked);
       }
 
+      // Check house enter/exit transition
+      const activeHouseSession = activeHouseSessionRef?.current ?? null;
+      const desiredHouseKey = activeHouseSession
+        ? `${activeHouseSession.houseId}:${activeHouseSession.ownerUserId}`
+        : null;
+
+      if (desiredHouseKey && loadedHouseKey !== desiredHouseKey) {
+        const houseDef = HOUSE_BY_ID[activeHouseSession!.houseId];
+        if (houseDef) {
+          if (!loadedHouseKey) {
+            savedOutdoorPos = {
+              x: playerState.x,
+              y: playerState.y,
+              z: playerState.z,
+              yaw: playerState.yaw,
+            };
+          }
+          if (interiorBuild) {
+            interiorWorldGroup.remove(interiorBuild.group);
+          }
+          for (const entry of furnitureMeshMap.values()) {
+            furnitureGroup.remove(entry.group);
+          }
+          furnitureMeshMap.clear();
+          if (placementGhost) {
+            interiorWorldGroup.remove(placementGhost.mesh);
+            placementGhost = null;
+          }
+
+          interiorBuild = createHouseInteriorGroup(houseDef, textures);
+          interiorWorldGroup.add(interiorBuild.group);
+          loadedHouseKey = desiredHouseKey;
+          loadedHouseId = houseDef.id;
+          cityWorldGroup.visible = false;
+          interiorWorldGroup.visible = true;
+
+          playerState.x = houseDef.spawnLocal.x;
+          playerState.z = houseDef.spawnLocal.z;
+          playerState.y = 0;
+          playerState.vy = 0;
+          playerState.grounded = true;
+          playerState.yaw = 0;
+          playerState.carSpeed = 0;
+        }
+      } else if (!desiredHouseKey && loadedHouseKey) {
+        cityWorldGroup.visible = true;
+        interiorWorldGroup.visible = false;
+        if (interiorBuild) {
+          interiorWorldGroup.remove(interiorBuild.group);
+          interiorBuild = null;
+        }
+        for (const entry of furnitureMeshMap.values()) {
+          furnitureGroup.remove(entry.group);
+        }
+        furnitureMeshMap.clear();
+        if (placementGhost) {
+          interiorWorldGroup.remove(placementGhost.mesh);
+          placementGhost = null;
+        }
+        const fallbackHouse = loadedHouseId ? HOUSE_BY_ID[loadedHouseId] : null;
+        if (savedOutdoorPos) {
+          playerState.x = savedOutdoorPos.x;
+          playerState.y = 0;
+          playerState.z = savedOutdoorPos.z;
+          playerState.yaw = savedOutdoorPos.yaw;
+        } else if (fallbackHouse) {
+          playerState.x = fallbackHouse.doorPos.x;
+          playerState.y = 0;
+          playerState.z = fallbackHouse.doorPos.z;
+        }
+        savedOutdoorPos = null;
+        loadedHouseKey = null;
+        loadedHouseId = null;
+      }
+
+      const activeHouseDef =
+        activeHouseSession && loadedHouseKey ? HOUSE_BY_ID[activeHouseSession.houseId] ?? null : null;
+
       // Keyboard yaw rotation support (Q / E)
       if (!modalOpenRef.current) {
         if (keys['KeyQ']) playerState.yaw += 2.0 * dt;
         if (keys['KeyE'] && !currentNearest) playerState.yaw -= 2.0 * dt;
       }
 
-      // Player Movement (On-Foot OR Shared Vehicle Driving)
+      // Player Movement (Inside House OR On-Foot Outdoors OR Shared Vehicle Driving)
       let moveForward = 0;
       let moveRight = 0;
       if (!modalOpenRef.current) {
@@ -1137,15 +1377,334 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         if (keys['KeyA'] || keys['ArrowLeft']) moveRight -= 1;
       }
 
-      const activeVehId = activeVehicleIdRef?.current ?? null;
+      const activeVehId = activeHouseDef ? null : activeVehicleIdRef?.current ?? null;
       const activeVeh = activeVehId
         ? vehiclesRef?.current?.find((v) => v.id === activeVehId) ?? null
         : null;
 
       let isSprinting = false;
       let movingRatio = 0;
+      let currentHouseFloor = 0;
+      let currentHouseRoom = '';
 
-      if (activeVeh) {
+      if (activeHouseDef && interiorBuild) {
+        // Indoor Movement, Stairs, Wall Colliders & Camera
+        playerRig.group.visible = playerState.cameraMode === 'third';
+
+        if (
+          teleportInteriorFloorRef &&
+          teleportInteriorFloorRef.current !== null &&
+          teleportInteriorFloorRef.current >= 0 &&
+          teleportInteriorFloorRef.current < activeHouseDef.floors
+        ) {
+          const targetF = teleportInteriorFloorRef.current;
+          teleportInteriorFloorRef.current = null;
+          playerState.y = targetF * activeHouseDef.floorHeight;
+          playerState.vy = 0;
+          playerState.grounded = true;
+          const targetRoom = activeHouseDef.rooms.find((r) => r.floor === targetF);
+          if (targetRoom) {
+            playerState.x = (targetRoom.minX + targetRoom.maxX) / 2;
+            playerState.z = (targetRoom.minZ + targetRoom.maxZ) / 2;
+          }
+        }
+
+        currentHouseFloor = Math.min(
+          activeHouseDef.floors - 1,
+          Math.max(0, Math.round(playerState.y / activeHouseDef.floorHeight))
+        );
+
+        const ausdauerRank = state.upgrades['ausdauer'] ?? 0;
+        isSprinting =
+          (keys['ShiftLeft'] || keys['ShiftRight']) &&
+          (moveForward !== 0 || moveRight !== 0) &&
+          state.stamina > 2;
+        const baseSpeed = 6.8 * (1 + ausdauerRank * 0.08);
+        const speed = isSprinting ? baseSpeed * 1.4 : baseSpeed;
+
+        _forward.set(-Math.sin(playerState.yaw), 0, -Math.cos(playerState.yaw));
+        _right.set(Math.cos(playerState.yaw), 0, -Math.sin(playerState.yaw));
+        _move.set(0, 0, 0);
+        _move.addScaledVector(_forward, moveForward);
+        _move.addScaledVector(_right, moveRight);
+
+        if (_move.lengthSq() > 0.001) {
+          _move.normalize();
+          let nx = playerState.x + _move.x * speed * dt;
+          let nz = playerState.z + _move.z * speed * dt;
+          const clamped = clampInsideHouse(activeHouseDef, nx, nz, 0.55);
+          nx = clamped.x;
+          nz = clamped.z;
+
+          // Resolve interior wall colliders on current floor
+          for (const wc of interiorBuild.wallColliders) {
+            if (wc.floor !== currentHouseFloor) continue;
+            const closestX = Math.max(wc.minX, Math.min(nx, wc.maxX));
+            const closestZ = Math.max(wc.minZ, Math.min(nz, wc.maxZ));
+            const dx = nx - closestX;
+            const dz = nz - closestZ;
+            const distSq = dx * dx + dz * dz;
+            const r = 0.45;
+            if (distSq < r * r) {
+              const dist = Math.sqrt(distSq);
+              if (dist > 0.0001) {
+                const push = r - dist;
+                nx += (dx / dist) * push;
+                nz += (dz / dist) * push;
+              } else {
+                nx += r;
+              }
+            }
+          }
+
+          playerState.x = nx;
+          playerState.z = nz;
+          movingRatio = isSprinting ? 1.25 : 0.95;
+          playerState.walkPhase += dt * (isSprinting ? 12 : 8.5);
+
+          const targetRot = Math.atan2(_move.x, _move.z);
+          let diff = targetRot - playerRig.group.rotation.y;
+          while (diff > Math.PI) diff -= Math.PI * 2;
+          while (diff < -Math.PI) diff += Math.PI * 2;
+          playerRig.group.rotation.y += diff * Math.min(1, dt * 12);
+        } else {
+          playerRig.group.rotation.y +=
+            (playerState.yaw + Math.PI - playerRig.group.rotation.y) * Math.min(1, dt * 4);
+        }
+
+        // Stairs smooth elevation interpolation across floors
+        let onStair = false;
+        for (const st of activeHouseDef.stairs) {
+          if (
+            Math.abs(playerState.x - st.x) <= st.width / 2 + 0.35 &&
+            Math.abs(playerState.z - st.z) <= st.depth / 2 + 0.35
+          ) {
+            const minZ = st.z - st.depth / 2;
+            const maxZ = st.z + st.depth / 2;
+            const rawT = st.dir === 'n' ? (maxZ - playerState.z) / st.depth : (playerState.z - minZ) / st.depth;
+            const t = THREE.MathUtils.clamp(rawT, 0, 1);
+            const targetY = (st.fromFloor + t) * activeHouseDef.floorHeight;
+            playerState.y = THREE.MathUtils.lerp(playerState.y, targetY, Math.min(1, dt * 14));
+            onStair = true;
+            break;
+          }
+        }
+        if (!onStair) {
+          const snappedFloor = Math.min(
+            activeHouseDef.floors - 1,
+            Math.max(0, Math.round(playerState.y / activeHouseDef.floorHeight))
+          );
+          playerState.y = THREE.MathUtils.lerp(
+            playerState.y,
+            snappedFloor * activeHouseDef.floorHeight,
+            Math.min(1, dt * 12)
+          );
+        }
+
+        currentHouseFloor = Math.min(
+          activeHouseDef.floors - 1,
+          Math.max(0, Math.round(playerState.y / activeHouseDef.floorHeight))
+        );
+        const rmMatch = activeHouseDef.rooms.find(
+          (r) =>
+            r.floor === currentHouseFloor &&
+            playerState.x >= r.minX &&
+            playerState.x <= r.maxX &&
+            playerState.z >= r.minZ &&
+            playerState.z <= r.maxZ
+        );
+        currentHouseRoom = rmMatch?.name ?? `${currentHouseFloor === 0 ? 'EG' : `${currentHouseFloor}. OG`}`;
+
+        playerRig.group.position.set(playerState.x, playerState.y, playerState.z);
+        animateCharacterLimbs(playerRig, movingRatio, playerState.walkPhase);
+
+        if (playerState.cameraMode === 'third') {
+          const camDist = 4.6;
+          const camHeight = 2.1 + Math.sin(playerState.pitch) * 2.0;
+          const horiz = Math.cos(playerState.pitch * 0.5) * camDist;
+          _camPos.set(
+            playerState.x + Math.sin(playerState.yaw) * horiz,
+            Math.min(
+              currentHouseFloor * activeHouseDef.floorHeight + activeHouseDef.floorHeight - 0.35,
+              Math.max(playerState.y + 0.9, playerState.y + camHeight)
+            ),
+            playerState.z + Math.cos(playerState.yaw) * horiz
+          );
+          const clampedCam = clampInsideHouse(activeHouseDef, _camPos.x, _camPos.z, 0.35);
+          _camPos.x = clampedCam.x;
+          _camPos.z = clampedCam.z;
+          camera.position.lerp(_camPos, Math.min(1, dt * 12));
+          _camTarget.set(
+            playerState.x - Math.sin(playerState.yaw) * 1.8,
+            playerState.y + 1.45,
+            playerState.z - Math.cos(playerState.yaw) * 1.8
+          );
+          camera.lookAt(_camTarget);
+        } else {
+          camera.position.set(playerState.x, playerState.y + 1.68, playerState.z);
+          _camTarget.set(
+            playerState.x - Math.sin(playerState.yaw) * 8,
+            playerState.y + 1.68 - Math.sin(playerState.pitch) * 6,
+            playerState.z - Math.cos(playerState.yaw) * 8
+          );
+          camera.lookAt(_camTarget);
+        }
+
+        // Sync placed 3D furniture & refresh live pot growth every 2s
+        const activeItems = activeHouseFurnitureRef?.current ?? [];
+        const activeIds = new Set<string>();
+        const needPlantRefresh = now - lastPlantRefreshMs > 2000;
+        if (needPlantRefresh) lastPlantRefreshMs = now;
+
+        for (const item of activeItems) {
+          activeIds.add(item.instanceId);
+          const existing = furnitureMeshMap.get(item.instanceId);
+          const hasPlant = Boolean(item.plant);
+          const plantedAt = item.plant?.plantedAt ?? 0;
+
+          if (
+            !existing ||
+            existing.itemId !== item.itemId ||
+            existing.hasPlant !== hasPlant ||
+            existing.plantedAt !== plantedAt ||
+            (hasPlant && needPlantRefresh)
+          ) {
+            if (existing) {
+              furnitureGroup.remove(existing.group);
+            }
+            const mesh = createFurnitureMesh(item.itemId, item.plant);
+            mesh.position.set(item.x, item.y, item.z);
+            mesh.rotation.y = item.rotY;
+            furnitureGroup.add(mesh);
+            furnitureMeshMap.set(item.instanceId, {
+              group: mesh,
+              itemId: item.itemId,
+              x: item.x,
+              y: item.y,
+              z: item.z,
+              rotY: item.rotY,
+              hasPlant,
+              plantedAt,
+            });
+          } else {
+            existing.group.position.set(item.x, item.y, item.z);
+            existing.group.rotation.y = item.rotY;
+            existing.x = item.x;
+            existing.y = item.y;
+            existing.z = item.z;
+            existing.rotY = item.rotY;
+          }
+        }
+        for (const [fid, entry] of furnitureMeshMap.entries()) {
+          if (!activeIds.has(fid)) {
+            furnitureGroup.remove(entry.group);
+            furnitureMeshMap.delete(fid);
+          }
+        }
+
+        // Update placement ghost & "Place Before Me" button trigger
+        const pTool = placementToolRef?.current;
+        let ghostItemId: string | null = null;
+        if (pTool && !activeHouseSession?.isPreviewOnly) {
+          if (pTool.itemId) ghostItemId = pTool.itemId;
+          else if (pTool.movingInstanceId) {
+            ghostItemId = activeItems.find((i) => i.instanceId === pTool.movingInstanceId)?.itemId ?? null;
+          }
+        }
+
+        if (ghostItemId) {
+          let gx = playerState.x - Math.sin(playerState.yaw) * 2.2;
+          let gz = playerState.z - Math.cos(playerState.yaw) * 2.2;
+          if (!pointerLocked && hasHoverPointer) {
+            interiorRaycaster.setFromCamera(pointerNdc, camera);
+            const floorTargets = interiorBuild.floorMeshes.filter(
+              (m) => m.userData?.floor === currentHouseFloor
+            );
+            const hits = interiorRaycaster.intersectObjects(floorTargets, false);
+            if (hits.length > 0) {
+              gx = hits[0].point.x;
+              gz = hits[0].point.z;
+            }
+          }
+          const snappedX = Math.round(gx * 4) / 4;
+          const snappedZ = Math.round(gz * 4) / 4;
+          const clampedG = clampInsideHouse(activeHouseDef, snappedX, snappedZ, 0.65);
+          ghostTargetPos = {
+            x: clampedG.x,
+            y: currentHouseFloor * activeHouseDef.floorHeight,
+            z: clampedG.z,
+            floor: currentHouseFloor,
+          };
+
+          if (!placementGhost || placementGhost.itemId !== ghostItemId) {
+            if (placementGhost) interiorWorldGroup.remove(placementGhost.mesh);
+            const gMesh = createFurnitureMesh(ghostItemId);
+            gMesh.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                const m = ((obj as THREE.Mesh).material as THREE.MeshStandardMaterial).clone();
+                m.transparent = true;
+                m.opacity = 0.52;
+                m.emissive = new THREE.Color('#06b6d4');
+                m.emissiveIntensity = 0.35;
+                (obj as THREE.Mesh).material = m;
+              }
+            });
+            interiorWorldGroup.add(gMesh);
+            placementGhost = { itemId: ghostItemId, mesh: gMesh };
+          }
+          placementGhost.mesh.position.set(ghostTargetPos.x, ghostTargetPos.y, ghostTargetPos.z);
+          placementGhost.mesh.rotation.y = pTool?.rotY ?? 0;
+        } else {
+          if (placementGhost) {
+            interiorWorldGroup.remove(placementGhost.mesh);
+            placementGhost = null;
+          }
+          const clampedG = clampInsideHouse(
+            activeHouseDef,
+            playerState.x - Math.sin(playerState.yaw) * 1.8,
+            playerState.z - Math.cos(playerState.yaw) * 1.8,
+            0.65
+          );
+          ghostTargetPos = {
+            x: clampedG.x,
+            y: currentHouseFloor * activeHouseDef.floorHeight,
+            z: clampedG.z,
+            floor: currentHouseFloor,
+          };
+        }
+
+        if (placeBeforeMeTriggerRef && placeBeforeMeTriggerRef.current !== lastPlaceBeforeMeTrigger) {
+          lastPlaceBeforeMeTrigger = placeBeforeMeTriggerRef.current;
+          if (pTool && !activeHouseSession?.isPreviewOnly) {
+            const frontPos = clampInsideHouse(
+              activeHouseDef,
+              Math.round((playerState.x - Math.sin(playerState.yaw) * 2.1) * 4) / 4,
+              Math.round((playerState.z - Math.cos(playerState.yaw) * 2.1) * 4) / 4,
+              0.65
+            );
+            const frontY = currentHouseFloor * activeHouseDef.floorHeight;
+            if (pTool.itemId) {
+              callbacksRef.current.onPlaceFurnitureAt?.(
+                pTool.itemId,
+                frontPos.x,
+                frontY,
+                frontPos.z,
+                pTool.rotY,
+                currentHouseFloor
+              );
+            } else if (pTool.movingInstanceId) {
+              callbacksRef.current.onMoveFurnitureAt?.(
+                pTool.movingInstanceId,
+                frontPos.x,
+                frontY,
+                frontPos.z,
+                pTool.rotY,
+                currentHouseFloor
+              );
+            }
+          }
+        }
+      } else if (activeVeh) {
         // Vehicle Physics
         playerRig.group.visible = false;
         const accel = moveForward > 0 ? 22 : moveForward < 0 ? -16 : 0;
@@ -1408,6 +1967,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         (ring.material as THREE.MeshBasicMaterial).color.set(owned ? '#10b981' : prop.accentColor);
       }
 
+      // Update House Exterior Signs & Rings (IM BESITZ / ZU VERKAUFEN / GEBIETSQUEST NÖTIG)
+      for (const h of HOUSES) {
+        const rig = houseExteriorRigs[h.id];
+        if (!rig) continue;
+        const owned = Boolean(h.isStarterHouse || state.houses?.[h.id]?.owned);
+        const unlocked = isDistrictBusinessUnlocked(state, h.district);
+        const status: 'owned' | 'available' | 'locked' = owned ? 'owned' : unlocked ? 'available' : 'locked';
+        updateHouseExteriorRigStatus(rig, status);
+      }
+
+      if (activeHouseDef) {
+        (scene.background as THREE.Color).set('#0b1120');
+        (scene.fog as THREE.FogExp2).density = 0.0;
+        sunLight.intensity = 0.65;
+        hemiLight.intensity = 0.95;
+      } else {
+        (scene.fog as THREE.FogExp2).density = 0.0029;
+      }
+
       // Update Active Order Drop Beacon
       const firstOrder = state.orders[0];
       if (firstOrder) {
@@ -1426,17 +2004,16 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
       }
 
-      // Update District Barrier Gates (open/closed & dominant faction color)
+      // Keep all District Gates permanently open for free exploration; status lights show business influence
       for (const g of districtGates) {
-        const bothOpen = _unlockedMap[g.def.districtA] && _unlockedMap[g.def.districtB];
-        const targetArmRot = bothOpen ? Math.PI * 0.44 : 0;
         g.rig.armGroup.rotation.z = THREE.MathUtils.lerp(
           g.rig.armGroup.rotation.z,
-          targetArmRot,
+          Math.PI * 0.44,
           Math.min(1, dt * 6)
         );
+        const bothOpen = _unlockedMap[g.def.districtA] && _unlockedMap[g.def.districtB];
         const ownerB = state.territoryControl[g.def.districtB]?.dominantFaction ?? 'neutral';
-        const borderColor = bothOpen ? FACTIONS[ownerB].color : '#ef4444';
+        const borderColor = bothOpen ? FACTIONS[ownerB].color : '#f59e0b';
         g.rig.statusStripMat.color.set(borderColor);
         g.rig.statusStripMat.emissive.set(borderColor);
         g.rig.roadLineMat.color.set(borderColor);
@@ -1550,7 +2127,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         const visionCos = unit.isCar ? Math.cos(Math.PI * 0.22) : Math.cos(Math.PI * 0.24);
 
         let inSight = false;
-        if (distPlayer < visionRange && distPlayer > 0.01) {
+        if (!activeHouseDef && distPlayer < visionRange && distPlayer > 0.01) {
           const fwdX = Math.sin(unit.yaw);
           const fwdZ = Math.cos(unit.yaw);
           const dot = (fwdX * dxP + fwdZ * dzP) / distPlayer;
@@ -1721,8 +2298,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           }
         }
 
-        // Check Arrest!
-        if (wanted > 0 && arrestCooldown <= 0 && !modalOpenRef.current) {
+        // Check Arrest! (Safe while inside any house)
+        if (!activeHouseDef && wanted > 0 && arrestCooldown <= 0 && !modalOpenRef.current) {
           const arrestRadius = unit.isCar ? 2.9 : 1.95;
           if (distPlayer < arrestRadius) {
             arrestCooldown = 4.0;
@@ -1767,104 +2344,193 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         wasWanted = true;
       }
 
-      // Proximity Interaction Detection
+      // Proximity Interaction Detection (Indoor House vs Outdoor City)
       let best: InteractionTarget | null = null;
-      let bestDist = 4.6;
+      let bestDist = activeHouseDef ? 2.8 : 4.6;
 
-      for (const cn of cartelActors) {
-        const d = Math.hypot(playerState.x - cn.x, playerState.z - cn.z);
-        if (d < bestDist) {
-          bestDist = d;
-          best = {
-            kind: 'cartel_npc',
-            id: cn.def.id,
-            label: cn.def.name,
-            sublabel: cn.def.role,
-            x: cn.x,
-            z: cn.z,
-            distance: d,
-          };
+      if (activeHouseDef) {
+        if (currentHouseFloor === 0) {
+          const dExit = Math.hypot(
+            playerState.x - activeHouseDef.exitDoorLocal.x,
+            playerState.z - activeHouseDef.exitDoorLocal.z
+          );
+          if (dExit < bestDist) {
+            bestDist = dExit;
+            best = {
+              kind: 'house_exit',
+              id: activeHouseDef.id,
+              label: 'Haus verlassen',
+              sublabel: 'Zurück in die Stadt',
+              x: activeHouseDef.exitDoorLocal.x,
+              z: activeHouseDef.exitDoorLocal.z,
+              distance: dExit,
+            };
+          }
         }
-      }
-
-      for (const npc of npcActors) {
-        const d = Math.hypot(playerState.x - npc.x, playerState.z - npc.z);
-        if (d < bestDist) {
-          bestDist = d;
-          best = {
-            kind: 'npc',
-            id: npc.def.id,
-            label: `${npc.def.name} (${npc.def.role})`,
-            sublabel: 'Straßendeal verhandeln',
-            x: npc.x,
-            z: npc.z,
-            distance: d,
-          };
+        if (!activeHouseSession?.isPreviewOnly) {
+          const items = activeHouseFurnitureRef?.current ?? [];
+          for (const it of items) {
+            if (it.floor !== currentHouseFloor) continue;
+            const def = FURNITURE_CATALOG[it.itemId];
+            if (!def || (!def.isPot && !def.isMixer)) continue;
+            const d = Math.hypot(playerState.x - it.x, playerState.z - it.z);
+            if (d < bestDist) {
+              bestDist = d;
+              if (def.isPot) {
+                const ready =
+                  it.plant &&
+                  Date.now() - it.plant.plantedAt >= it.plant.growDurationSec * 1000;
+                best = {
+                  kind: 'house_pot',
+                  id: it.instanceId,
+                  label: def.name,
+                  sublabel: it.plant
+                    ? ready
+                      ? 'Erntebereit! [E] Ernten'
+                      : 'Wächst gerade · Status prüfen'
+                    : 'Samen einpflanzen [E]',
+                  x: it.x,
+                  z: it.z,
+                  distance: d,
+                };
+              } else if (def.isMixer) {
+                best = {
+                  kind: 'house_mixer',
+                  id: it.instanceId,
+                  label: def.name,
+                  sublabel: 'Sorten & Zusätze mischen [E]',
+                  x: it.x,
+                  z: it.z,
+                  distance: d,
+                };
+              }
+            }
+          }
         }
-      }
-
-      for (const sup of SUPPLIERS) {
-        const d = Math.hypot(playerState.x - sup.pos.x, playerState.z - sup.pos.z);
-        if (d < bestDist) {
-          bestDist = d;
-          best = {
-            kind: 'supplier',
-            id: sup.id,
-            label: sup.name,
-            sublabel: `${sup.alias} · Rohstoffe kaufen`,
-            x: sup.pos.x,
-            z: sup.pos.z,
-            distance: d,
-          };
+      } else {
+        for (const cn of cartelActors) {
+          const d = Math.hypot(playerState.x - cn.x, playerState.z - cn.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'cartel_npc',
+              id: cn.def.id,
+              label: cn.def.name,
+              sublabel: cn.def.role,
+              x: cn.x,
+              z: cn.z,
+              distance: d,
+            };
+          }
         }
-      }
 
-      for (const prop of PROPERTIES) {
-        const d = Math.hypot(playerState.x - prop.doorPos.x, playerState.z - prop.doorPos.z);
-        if (d < bestDist) {
-          bestDist = d;
-          const owned = state.properties[prop.id]?.owned;
-          best = {
-            kind: 'property',
-            id: prop.id,
-            label: prop.name,
-            sublabel: owned ? 'Werkbank, Lager & Verwaltung öffnen' : `Geschäft kaufen ($${prop.price.toLocaleString('de-DE')})`,
-            x: prop.doorPos.x,
-            z: prop.doorPos.z,
-            distance: d,
-          };
+        for (const npc of npcActors) {
+          const d = Math.hypot(playerState.x - npc.x, playerState.z - npc.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'npc',
+              id: npc.def.id,
+              label: `${npc.def.name} (${npc.def.role})`,
+              sublabel: 'Straßendeal verhandeln',
+              x: npc.x,
+              z: npc.z,
+              distance: d,
+            };
+          }
         }
-      }
 
-      for (const atm of ATM_POINTS) {
-        const d = Math.hypot(playerState.x - atm.x, playerState.z - atm.z);
-        if (d < bestDist) {
-          bestDist = d;
-          best = {
-            kind: 'atm',
-            id: atm.id,
-            label: atm.name,
-            sublabel: 'Bargeld einzahlen oder abheben',
-            x: atm.x,
-            z: atm.z,
-            distance: d,
-          };
+        for (const sup of SUPPLIERS) {
+          const d = Math.hypot(playerState.x - sup.pos.x, playerState.z - sup.pos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'supplier',
+              id: sup.id,
+              label: sup.name,
+              sublabel: `${sup.alias} · Rohstoffe kaufen`,
+              x: sup.pos.x,
+              z: sup.pos.z,
+              distance: d,
+            };
+          }
         }
-      }
 
-      for (const ord of state.orders) {
-        const d = Math.hypot(playerState.x - ord.pickupX, playerState.z - ord.pickupZ);
-        if (d < bestDist) {
-          bestDist = d;
-          best = {
-            kind: 'order_drop',
-            id: ord.id,
-            label: `Lieferung für ${ord.npcName}`,
-            sublabel: `${ord.quantity}x übergeben (+$${ord.offerTotal})`,
-            x: ord.pickupX,
-            z: ord.pickupZ,
-            distance: d,
-          };
+        for (const prop of PROPERTIES) {
+          const d = Math.hypot(playerState.x - prop.doorPos.x, playerState.z - prop.doorPos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            const owned = state.properties[prop.id]?.owned;
+            best = {
+              kind: 'property',
+              id: prop.id,
+              label: prop.name,
+              sublabel: owned ? 'Werkbank, Lager & Verwaltung öffnen' : `Geschäft kaufen ($${prop.price.toLocaleString('de-DE')})`,
+              x: prop.doorPos.x,
+              z: prop.doorPos.z,
+              distance: d,
+            };
+          }
+        }
+
+        for (const h of HOUSES) {
+          const dDoor = Math.hypot(playerState.x - h.doorPos.x, playerState.z - h.doorPos.z);
+          const dSign = h.isStarterHouse
+            ? Infinity
+            : Math.hypot(playerState.x - h.signPos.x, playerState.z - h.signPos.z);
+          const d = Math.min(dDoor, dSign);
+          if (d < bestDist) {
+            bestDist = d;
+            const owned = Boolean(h.isStarterHouse || state.houses?.[h.id]?.owned);
+            const unlocked = isDistrictBusinessUnlocked(state, h.district);
+            best = {
+              kind: 'house',
+              id: h.id,
+              label: h.isStarterHouse ? `${h.name} (Dein Zuhause)` : h.name,
+              sublabel: h.isStarterHouse
+                ? 'Dein Haus · Direkt betreten & einrichten'
+                : owned
+                  ? 'Mein Haus · Betreten & Einrichten'
+                  : unlocked
+                    ? `Zu verkaufen ($${h.price.toLocaleString('de-DE')}) · 3D-Vorschau`
+                    : `Haus-Vorschau & Kauf-Info ($${h.price.toLocaleString('de-DE')})`,
+              x: h.doorPos.x,
+              z: h.doorPos.z,
+              distance: d,
+            };
+          }
+        }
+
+        for (const atm of ATM_POINTS) {
+          const d = Math.hypot(playerState.x - atm.x, playerState.z - atm.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'atm',
+              id: atm.id,
+              label: atm.name,
+              sublabel: 'Bargeld einzahlen oder abheben',
+              x: atm.x,
+              z: atm.z,
+              distance: d,
+            };
+          }
+        }
+
+        for (const ord of state.orders) {
+          const d = Math.hypot(playerState.x - ord.pickupX, playerState.z - ord.pickupZ);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'order_drop',
+              id: ord.id,
+              label: `Lieferung für ${ord.npcName}`,
+              sublabel: `${ord.quantity}x übergeben (+$${ord.offerTotal})`,
+              x: ord.pickupX,
+              z: ord.pickupZ,
+              distance: d,
+            };
+          }
         }
       }
 
@@ -1898,7 +2564,17 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           remoteRigMap.set(rp.userId, entry);
         }
 
-        entry.rig.group.visible = !rp.vehicleId;
+        const sameHouseInstance = Boolean(
+          activeHouseSession &&
+            rp.houseSession &&
+            rp.houseSession.houseId === activeHouseSession.houseId &&
+            rp.houseSession.ownerUserId === activeHouseSession.ownerUserId
+        );
+        const visibleInCurrentSpace = activeHouseSession
+          ? sameHouseInstance
+          : !rp.houseSession && !rp.vehicleId;
+
+        entry.rig.group.visible = visibleInCurrentSpace;
         entry.x = THREE.MathUtils.lerp(entry.x, rp.x, Math.min(1, dt * 12));
         entry.y = THREE.MathUtils.lerp(entry.y, rp.y, Math.min(1, dt * 12));
         entry.z = THREE.MathUtils.lerp(entry.z, rp.z, Math.min(1, dt * 12));
@@ -1912,7 +2588,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
 
         const d = Math.hypot(playerState.x - rp.x, playerState.z - rp.z);
-        if (d < bestRemoteDist && !rp.vehicleId) {
+        if (visibleInCurrentSpace && d < bestRemoteDist && !rp.vehicleId) {
           bestRemoteDist = d;
           bestRemotePlayer = rp;
         }
@@ -1937,7 +2613,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           const rig = createDriveableVehicleRig(veh.model, veh.color, veh.name, textures.contactShadow);
           rig.group.position.set(veh.x, 0, veh.z);
           rig.group.rotation.y = veh.yaw;
-          scene.add(rig.group);
+          cityWorldGroup.add(rig.group);
           entry = { rig, x: veh.x, z: veh.z, yaw: veh.yaw };
           vehicleRigMap.set(veh.id, entry);
         }
@@ -1955,14 +2631,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         entry.rig.group.rotation.y = entry.yaw;
 
         const d = Math.hypot(playerState.x - veh.x, playerState.z - veh.z);
-        if (d < bestVehDist) {
+        if (!activeHouseDef && d < bestVehDist) {
           bestVehDist = d;
           bestVeh = veh;
         }
       }
       for (const [vid, entry] of vehicleRigMap.entries()) {
         if (!activeVehIds.has(vid)) {
-          scene.remove(entry.rig.group);
+          cityWorldGroup.remove(entry.rig.group);
           vehicleRigMap.delete(vid);
         }
       }
@@ -2047,6 +2723,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             label: p.name,
             owned: Boolean(state.properties[p.id]?.owned),
           })),
+          ...HOUSES.map((h) => ({
+            x: h.doorPos.x,
+            z: h.doorPos.z,
+            type: 'house' as const,
+            label: h.isStarterHouse ? 'Dein Zuhause' : h.name,
+            owned: Boolean(h.isStarterHouse || state.houses?.[h.id]?.owned),
+            houseUnlocked: isDistrictBusinessUnlocked(state, h.district),
+          })),
           ...state.orders.map((o) => ({
             x: o.pickupX,
             z: o.pickupZ,
@@ -2066,11 +2750,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             ? 'investigate'
             : 'patrol';
 
+        const worldPlayerX = activeHouseDef ? activeHouseDef.doorPos.x : playerState.x;
+        const worldPlayerZ = activeHouseDef ? activeHouseDef.doorPos.z : playerState.z;
+
         callbacksRef.current.onHudUpdate({
-          playerX: playerState.x,
-          playerZ: playerState.z,
+          playerX: worldPlayerX,
+          playerZ: worldPlayerZ,
           playerYaw: playerState.yaw,
-          district: getDistrictAt(playerState.x, playerState.z),
+          district: activeHouseDef ? activeHouseDef.district : getDistrictAt(playerState.x, playerState.z),
           pointerLocked,
           cameraMode: playerState.cameraMode,
           nearestInteraction: best,
@@ -2081,6 +2768,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           chasingCount,
           minimapEntities,
           fps: measuredFps,
+          houseFloor: activeHouseDef ? currentHouseFloor : undefined,
+          houseRoom: activeHouseDef ? currentHouseRoom : undefined,
         });
       }
 

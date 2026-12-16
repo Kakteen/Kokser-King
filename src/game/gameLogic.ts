@@ -2,19 +2,26 @@ import {
   BENZIE_STORY_CHAPTERS,
   DISTRICTS,
   DISTRICT_ORDER,
+  DISTRICT_QUESTS,
   ITEMS,
   MISSIONS,
   NPC_CUSTOMERS,
   PROPERTIES,
+  createInitialDistrictQuests,
   createInitialGameState,
   createInitialTerritoryControl,
   getBackpackCapacity,
   getBackpackCount,
   xpForLevel,
 } from './gameData.ts';
+import { HOUSE_BY_ID, createInitialPlayerHouses } from './housesData.ts';
 import type {
   BenzieStoryChapter,
   DistrictId,
+  DistrictQuestDef,
+  DistrictQuestProgress,
+  DistrictQuestStatus,
+  DistrictQuestTaskType,
   DynamicOrder,
   FactionId,
   GameState,
@@ -24,6 +31,21 @@ import type {
 } from './types.ts';
 
 const SAVE_KEY = 'syndicat_i_save_v1';
+
+export function isDistrictBusinessUnlocked(state: GameState, districtId: DistrictId): boolean {
+  if (districtId === 'downtown') return true;
+  const dq = state.districtQuests?.[districtId];
+  if (dq) {
+    return Boolean(dq.unlocked && dq.benzieDefeated);
+  }
+  return Boolean(state.territoryControl?.[districtId]?.unlocked);
+}
+
+export function getDistrictNoInfluenceMessage(districtId: DistrictId): string {
+  const def = DISTRICTS[districtId];
+  const quest = DISTRICT_QUESTS[districtId];
+  return `Du hast in ${def.name} noch keinen Einfluss. Schließe zuerst die Gebietsquest „${quest.questTitle}“ ab und besiege ${quest.bossName}.`;
+}
 
 export function saveGameToStorage(state: GameState): void {
   try {
@@ -56,11 +78,64 @@ export function loadGameFromStorage(): GameState | null {
         }
       }
     }
+
+    const defaultQuests = createInitialDistrictQuests('neu');
+    const mergedQuests: Record<DistrictId, DistrictQuestProgress> = { ...defaultQuests };
+    for (const id of DISTRICT_ORDER) {
+      const savedQ = parsed.districtQuests?.[id];
+      const legacyUnlocked = Boolean(mergedTerritories[id]?.unlocked);
+      if (savedQ) {
+        const isUnlocked = Boolean(savedQ.unlocked && savedQ.benzieDefeated);
+        mergedQuests[id] = {
+          ...defaultQuests[id],
+          ...savedQ,
+          unlocked: isUnlocked,
+          status: isUnlocked
+            ? 'unlocked'
+            : savedQ.status === 'boss_ready' || savedQ.status === 'quest_active'
+              ? savedQ.status
+              : 'explorable',
+        };
+      } else if (legacyUnlocked) {
+        mergedQuests[id] = {
+          status: 'unlocked',
+          visited: true,
+          questStarted: true,
+          benzieDefeated: true,
+          unlocked: true,
+        };
+      }
+      mergedTerritories[id] = {
+        ...mergedTerritories[id],
+        unlocked: mergedQuests[id].unlocked,
+      };
+    }
+
+    const defaultHouses = createInitialPlayerHouses();
+    const mergedHouses = { ...defaultHouses };
+    if (parsed.houses) {
+      for (const hid of Object.keys(defaultHouses)) {
+        const isStarter = Boolean(HOUSE_BY_ID[hid]?.isStarterHouse);
+        if (parsed.houses[hid]) {
+          mergedHouses[hid] = {
+            ...defaultHouses[hid],
+            ...parsed.houses[hid],
+            owned: isStarter ? true : Boolean(parsed.houses[hid].owned),
+            furniture: Array.isArray(parsed.houses[hid].furniture) ? parsed.houses[hid].furniture : [],
+            allowedVisitors: Array.isArray(parsed.houses[hid].allowedVisitors)
+              ? parsed.houses[hid].allowedVisitors
+              : [],
+          };
+        }
+      }
+    }
+
     return {
       ...base,
       ...parsed,
       stats: { ...base.stats, ...(parsed.stats ?? {}) },
       properties: { ...base.properties, ...(parsed.properties ?? {}) },
+      houses: mergedHouses,
       backpack: parsed.backpack ?? base.backpack,
       upgrades: parsed.upgrades ?? base.upgrades,
       activeBatches: parsed.activeBatches ?? [],
@@ -70,6 +145,7 @@ export function loadGameFromStorage(): GameState | null {
       factionRelations: { ...base.factionRelations, ...(parsed.factionRelations ?? {}) },
       npcLoyalty: { ...base.npcLoyalty, ...(parsed.npcLoyalty ?? {}) },
       territoryControl: mergedTerritories,
+      districtQuests: mergedQuests,
     };
   } catch {
     return null;
@@ -102,89 +178,359 @@ export function awardXp(state: GameState, amount: number): { next: GameState; le
 }
 
 export function getUnlockedDistrictCount(state: GameState): number {
-  return DISTRICT_ORDER.filter((id) => state.territoryControl[id]?.unlocked).length;
+  return DISTRICT_ORDER.filter((id) => isDistrictBusinessUnlocked(state, id)).length;
 }
 
 export function getPlayerControlledDistrictCount(state: GameState): number {
   return DISTRICT_ORDER.filter(
-    (id) => state.territoryControl[id]?.unlocked && state.territoryControl[id]?.dominantFaction === 'player'
+    (id) =>
+      isDistrictBusinessUnlocked(state, id) &&
+      state.territoryControl[id]?.dominantFaction === 'player'
   ).length;
+}
+
+export function getDistrictQuestTaskValue(
+  state: GameState,
+  taskType: DistrictQuestTaskType
+): number {
+  switch (taskType) {
+    case 'deals_count':
+      return state.stats.dealsCompleted;
+    case 'earn_cash':
+      return state.stats.totalCashEarned;
+    case 'craft_batch':
+      return state.stats.batchesCrafted;
+    case 'reach_level':
+      return state.level;
+    case 'launder_cash':
+      return state.stats.totalLaundered;
+    case 'benzie_rep':
+      return Math.max(0, state.benzieRep);
+    case 'control_districts':
+      return getPlayerControlledDistrictCount(state);
+    default:
+      return 0;
+  }
+}
+
+export interface DistrictStatusView {
+  status: DistrictQuestStatus;
+  unlocked: boolean;
+  canUnlock: boolean;
+  canChallengeBoss: boolean;
+  visited: boolean;
+  questStarted: boolean;
+  benzieDefeated: boolean;
+  statusLabel: string;
+  shortBadge: string;
+  progressPct: number;
+  taskCurrent: number;
+  taskTarget: number;
+  missingRequirements: string[];
+  unlockedFeatures: string[];
+  questDef: DistrictQuestDef;
 }
 
 export function getDistrictProgressInfo(
   state: GameState,
   districtId: DistrictId
-): { unlocked: boolean; canUnlock: boolean; statusLabel: string; progressPct: number } {
-  const tc = state.territoryControl[districtId];
-  const def = DISTRICTS[districtId];
-  if (tc?.unlocked) {
+): DistrictStatusView {
+  const questDef = DISTRICT_QUESTS[districtId];
+  const dq: DistrictQuestProgress = state.districtQuests?.[districtId] ?? {
+    status: districtId === 'downtown' ? 'unlocked' : 'explorable',
+    visited: districtId === 'downtown',
+    questStarted: districtId === 'downtown',
+    benzieDefeated: districtId === 'downtown',
+    unlocked: districtId === 'downtown',
+  };
+
+  const unlocked = isDistrictBusinessUnlocked(state, districtId);
+  const taskCurrent = getDistrictQuestTaskValue(state, questDef.taskType);
+  const taskTarget = questDef.taskTarget;
+  const taskDone = taskCurrent >= taskTarget;
+  const levelMet = state.level >= questDef.bossMinLevel;
+  const cashMet = state.cash >= questDef.bossCombatCost;
+
+  if (unlocked) {
     return {
+      status: 'unlocked',
       unlocked: true,
       canUnlock: true,
-      statusLabel: 'Freigeschaltet',
+      canChallengeBoss: false,
+      visited: true,
+      questStarted: true,
+      benzieDefeated: true,
+      statusLabel: 'Gebiet freigeschaltet',
+      shortBadge: 'Freigeschaltet',
       progressPct: 100,
+      taskCurrent: taskTarget,
+      taskTarget,
+      missingRequirements: [],
+      unlockedFeatures: questDef.unlockedFeatures,
+      questDef,
     };
   }
 
-  const req = def.unlockRequirement;
-  let met = false;
-  let progressPct = 0;
+  const missingRequirements: string[] = [];
+  if (!dq.questStarted) {
+    missingRequirements.push(`Gebietsquest „${questDef.questTitle}“ starten`);
+  }
+  if (!dq.visited) {
+    missingRequirements.push(`${DISTRICTS[districtId].name} mindestens einmal betreten & erkunden`);
+  }
+  if (!taskDone) {
+    missingRequirements.push(
+      `${questDef.taskLabel} (${Math.min(taskCurrent, taskTarget).toLocaleString('de-DE')}/${taskTarget.toLocaleString('de-DE')})`
+    );
+  }
+  if (!levelMet) {
+    missingRequirements.push(`Mindestens Level ${questDef.bossMinLevel} erreichen (aktuell ${state.level})`);
+  }
+  if (!dq.benzieDefeated) {
+    missingRequirements.push(
+      `${questDef.bossName} (${questDef.benzieFactionName}) besiegen ($${questDef.bossCombatCost} Einsatzkosten)`
+    );
+  }
 
-  switch (req.type) {
-    case 'starter':
-      met = true;
-      progressPct = 100;
-      break;
-    case 'level': {
-      const target = req.minLevel ?? 2;
-      met = state.level >= target;
-      progressPct = Math.min(100, Math.round((state.level / target) * 100));
-      break;
+  const canChallengeBoss = dq.questStarted && dq.visited && taskDone && levelMet && cashMet;
+  const status: DistrictQuestStatus =
+    dq.questStarted && dq.visited && taskDone && levelMet
+      ? 'boss_ready'
+      : dq.questStarted
+        ? 'quest_active'
+        : 'explorable';
+
+  // Progress bar across 3 milestones: quest started + visited (25%), task (55%), boss defeated (20%)
+  const visitScore = dq.visited ? 15 : 0;
+  const questStartScore = dq.questStarted ? 10 : 0;
+  const taskRatio = Math.min(1, taskCurrent / Math.max(1, taskTarget));
+  const progressPct = Math.min(90, Math.round(visitScore + questStartScore + taskRatio * 55));
+
+  const statusLabel =
+    status === 'boss_ready'
+      ? 'Quest aktiv · Boss-Kampf bereit'
+      : status === 'quest_active'
+        ? 'Quest aktiv · Geschäft gesperrt'
+        : 'Erkundbar · Noch nicht freigeschaltet';
+
+  const shortBadge =
+    status === 'boss_ready'
+      ? 'Boss bereit'
+      : status === 'quest_active'
+        ? 'Quest aktiv'
+        : 'Erkundbar';
+
+  return {
+    status,
+    unlocked: false,
+    canUnlock: canChallengeBoss,
+    canChallengeBoss,
+    visited: dq.visited,
+    questStarted: dq.questStarted,
+    benzieDefeated: dq.benzieDefeated,
+    statusLabel,
+    shortBadge,
+    progressPct,
+    taskCurrent,
+    taskTarget,
+    missingRequirements,
+    unlockedFeatures: questDef.unlockedFeatures,
+    questDef,
+  };
+}
+
+export function startDistrictQuest(
+  state: GameState,
+  districtId: DistrictId
+): { ok: boolean; error?: string; next: GameState } {
+  if (isDistrictBusinessUnlocked(state, districtId)) {
+    return {
+      ok: false,
+      error: `${DISTRICTS[districtId].name} ist bereits freigeschaltet.`,
+      next: state,
+    };
+  }
+  const cur = state.districtQuests[districtId];
+  if (cur?.questStarted) {
+    return {
+      ok: false,
+      error: `Die Gebietsquest für ${DISTRICTS[districtId].name} läuft bereits.`,
+      next: state,
+    };
+  }
+  const nextQuests: Record<DistrictId, DistrictQuestProgress> = {
+    ...state.districtQuests,
+    [districtId]: {
+      ...(cur ?? {
+        status: 'explorable',
+        visited: false,
+        questStarted: false,
+        benzieDefeated: false,
+        unlocked: false,
+      }),
+      questStarted: true,
+      status: 'quest_active',
+      startedAt: Date.now(),
+    },
+  };
+  const evaluated = evaluateDistrictQuests({ ...state, districtQuests: nextQuests });
+  return { ok: true, next: evaluated.next };
+}
+
+export function defeatDistrictBenzie(
+  state: GameState,
+  districtId: DistrictId
+): { ok: boolean; error?: string; next: GameState } {
+  const info = getDistrictProgressInfo(state, districtId);
+  const quest = DISTRICT_QUESTS[districtId];
+  if (info.unlocked) {
+    return {
+      ok: false,
+      error: `Die Benzies in ${DISTRICTS[districtId].name} wurden bereits besiegt.`,
+      next: state,
+    };
+  }
+  if (!info.questStarted) {
+    return {
+      ok: false,
+      error: `Starte zuerst die Gebietsquest „${quest.questTitle}“ auf der Karte oder beim Boss.`,
+      next: state,
+    };
+  }
+  if (!info.visited) {
+    return {
+      ok: false,
+      error: `Betritt zuerst ${DISTRICTS[districtId].name}, um die Lage vor Ort zu erkunden.`,
+      next: state,
+    };
+  }
+  if (info.taskCurrent < info.taskTarget) {
+    return {
+      ok: false,
+      error: `Questaufgabe noch nicht erfüllt: ${quest.taskLabel} (${info.taskCurrent}/${info.taskTarget}).`,
+      next: state,
+    };
+  }
+  if (state.level < quest.bossMinLevel) {
+    return {
+      ok: false,
+      error: `Mindestens Level ${quest.bossMinLevel} benötigt, um ${quest.bossName} herauszufordern.`,
+      next: state,
+    };
+  }
+  if (state.cash < quest.bossCombatCost) {
+    return {
+      ok: false,
+      error: `Nicht genug Bargeld für den Zugriff ($${quest.bossCombatCost} Einsatzkosten benötigt).`,
+      next: state,
+    };
+  }
+
+  let next: GameState = {
+    ...state,
+    cash: state.cash - quest.bossCombatCost + quest.rewardCash,
+    districtQuests: {
+      ...state.districtQuests,
+      [districtId]: {
+        status: 'unlocked',
+        visited: true,
+        questStarted: true,
+        benzieDefeated: true,
+        unlocked: true,
+        startedAt: state.districtQuests[districtId]?.startedAt ?? Date.now(),
+        completedAt: Date.now(),
+      },
+    },
+    territoryControl: {
+      ...state.territoryControl,
+      [districtId]: {
+        ...state.territoryControl[districtId],
+        unlocked: true,
+      },
+    },
+    stats: {
+      ...state.stats,
+      totalCashEarned: state.stats.totalCashEarned + quest.rewardCash,
+      cartelTasksCompleted: state.stats.cartelTasksCompleted + 1,
+    },
+  };
+  next = shiftDistrictInfluence(next, districtId, 'player', 20).next;
+  next = awardXp(next, quest.rewardXp).next;
+  return { ok: true, next };
+}
+
+export function evaluateDistrictQuests(
+  state: GameState,
+  visitedDistrict?: DistrictId
+): {
+  next: GameState;
+  newlyVisited: DistrictId | null;
+} {
+  let changed = false;
+  let newlyVisited: DistrictId | null = null;
+  const baseQuests = state.districtQuests ?? createInitialDistrictQuests('neu');
+  const nextQuests: Record<DistrictId, DistrictQuestProgress> = { ...baseQuests };
+  const nextControl = { ...state.territoryControl };
+
+  for (const id of DISTRICT_ORDER) {
+    const cur = nextQuests[id] ?? {
+      status: id === 'downtown' ? 'unlocked' : 'explorable',
+      visited: id === 'downtown',
+      questStarted: id === 'downtown',
+      benzieDefeated: id === 'downtown',
+      unlocked: id === 'downtown',
+    };
+
+    let updated = cur;
+    if (visitedDistrict && id === visitedDistrict && !cur.visited) {
+      updated = { ...updated, visited: true };
+      newlyVisited = id;
+      changed = true;
     }
-    case 'mission': {
-      const hasMission = !req.requiredMissionId || state.completedMissionIds.includes(req.requiredMissionId);
-      const hasLevel = !req.minLevel || state.level >= req.minLevel;
-      met = hasMission && hasLevel;
-      progressPct = met ? 100 : (hasMission ? 55 : 0) + (hasLevel ? 45 : 0);
-      break;
+
+    if (updated.unlocked && updated.benzieDefeated) {
+      if (updated.status !== 'unlocked') {
+        updated = { ...updated, status: 'unlocked' };
+        changed = true;
+      }
+      if (!nextControl[id]?.unlocked) {
+        nextControl[id] = { ...nextControl[id], unlocked: true };
+        changed = true;
+      }
+    } else {
+      const questDef = DISTRICT_QUESTS[id];
+      const taskDone = getDistrictQuestTaskValue(state, questDef.taskType) >= questDef.taskTarget;
+      const levelMet = state.level >= questDef.bossMinLevel;
+      const nextStatus: DistrictQuestStatus =
+        updated.questStarted && updated.visited && taskDone && levelMet
+          ? 'boss_ready'
+          : updated.questStarted
+            ? 'quest_active'
+            : 'explorable';
+      if (updated.status !== nextStatus) {
+        updated = { ...updated, status: nextStatus };
+        changed = true;
+      }
+      if (nextControl[id]?.unlocked && id !== 'downtown') {
+        nextControl[id] = { ...nextControl[id], unlocked: false };
+        changed = true;
+      }
     }
-    case 'cash_earned': {
-      const target = req.requiredCashEarned ?? 5000;
-      met = state.stats.totalCashEarned >= target;
-      progressPct = Math.min(100, Math.round((state.stats.totalCashEarned / target) * 100));
-      break;
-    }
-    case 'story_and_rep': {
-      const reqChap = req.requiredStoryChapter ?? 4;
-      const reqRep = req.requiredBenzieRep ?? 50;
-      const hasStory =
-        state.benzieStoryChapter >= reqChap || state.completedStoryChapters.includes(reqChap - 1);
-      const hasRep = state.benzieRep >= reqRep;
-      met = hasStory && hasRep;
-      const repPct = Math.min(50, Math.round((Math.max(0, state.benzieRep) / reqRep) * 50));
-      const storyPct = Math.min(50, Math.round((state.benzieStoryChapter / reqChap) * 50));
-      progressPct = repPct + storyPct;
-      break;
-    }
-    case 'story_and_level': {
-      const reqChap = req.requiredStoryChapter ?? 5;
-      const minLvl = req.minLevel ?? 5;
-      const hasStory =
-        state.benzieStoryChapter >= reqChap || state.completedStoryChapters.includes(reqChap - 1);
-      const hasLevel = state.level >= minLvl;
-      met = hasStory && hasLevel;
-      progressPct =
-        Math.min(50, Math.round((state.benzieStoryChapter / reqChap) * 50)) +
-        Math.min(50, Math.round((state.level / minLvl) * 50));
-      break;
-    }
+
+    nextQuests[id] = updated;
+  }
+
+  if (!changed) {
+    return { next: state, newlyVisited: null };
   }
 
   return {
-    unlocked: false,
-    canUnlock: met,
-    statusLabel: `Gesperrt – ${req.summaryText}`,
-    progressPct,
+    next: {
+      ...state,
+      districtQuests: nextQuests,
+      territoryControl: nextControl,
+    },
+    newlyVisited,
   };
 }
 
@@ -192,32 +538,10 @@ export function evaluateDistrictUnlocks(state: GameState): {
   next: GameState;
   unlockedNow: DistrictId[];
 } {
-  let current = state;
-  const unlockedNow: DistrictId[] = [];
-  const nextControl = { ...current.territoryControl };
-
-  for (const id of DISTRICT_ORDER) {
-    if (nextControl[id]?.unlocked) continue;
-    const info = getDistrictProgressInfo(current, id);
-    if (info.canUnlock) {
-      unlockedNow.push(id);
-      nextControl[id] = {
-        ...nextControl[id],
-        unlocked: true,
-      };
-    }
-  }
-
-  if (unlockedNow.length > 0) {
-    current = {
-      ...current,
-      territoryControl: nextControl,
-    };
-    const xpRes = awardXp(current, unlockedNow.length * 85);
-    current = xpRes.next;
-  }
-
-  return { next: current, unlockedNow };
+  // Districts are ONLY unlocked by completing the district quest & defeating its Benzie boss.
+  // This function now keeps quest statuses & territoryControl.unlocked cleanly synchronized.
+  const evaluated = evaluateDistrictQuests(state);
+  return { next: evaluated.next, unlockedNow: [] };
 }
 
 export function shiftDistrictInfluence(
@@ -304,7 +628,7 @@ export function getStoryChapterProgress(state: GameState, chap: BenzieStoryChapt
     case 'benzie_rep':
       return Math.max(0, state.benzieRep);
     case 'unlock_benzie':
-      return state.territoryControl['benzie_viertel']?.unlocked ? 1 : 0;
+      return isDistrictBusinessUnlocked(state, 'benzie_viertel') ? 1 : 0;
     case 'control_3':
       return getPlayerControlledDistrictCount(state);
     default:
@@ -456,7 +780,7 @@ export function computeDealAcceptance(
 export function generateDynamicOrder(state: GameState): DynamicOrder | null {
   const eligibleNpcs = NPC_CUSTOMERS.filter((npc) => {
     const item = ITEMS[npc.preferredItemId];
-    const unlocked = state.territoryControl[npc.district]?.unlocked;
+    const unlocked = isDistrictBusinessUnlocked(state, npc.district);
     return unlocked && item && item.minLevel <= state.level;
   });
   if (eligibleNpcs.length === 0) return null;
@@ -553,7 +877,7 @@ export function getOwnedPropertyTotalIncome(state: GameState): {
   let territoryTribute = 0;
   for (const id of DISTRICT_ORDER) {
     const tc = state.territoryControl[id];
-    if (tc?.unlocked && tc.dominantFaction === 'player') {
+    if (isDistrictBusinessUnlocked(state, id) && tc?.dominantFaction === 'player') {
       territoryTribute += tributeByDistrict[id];
     }
   }

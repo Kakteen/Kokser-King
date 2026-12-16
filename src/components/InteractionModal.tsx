@@ -1,8 +1,23 @@
 import React, { useMemo, useState } from 'react';
-import { X, DollarSign, Package, Factory, ShieldAlert, ArrowRightLeft, Crown, Skull } from 'lucide-react';
+import {
+  X,
+  DollarSign,
+  Package,
+  Factory,
+  ShieldAlert,
+  ArrowRightLeft,
+  Crown,
+  Skull,
+  Lock,
+  Compass,
+  CheckCircle2,
+  Swords,
+} from 'lucide-react';
 import {
   BENZIE_STORY_CHAPTERS,
   CARTEL_NPCS,
+  DISTRICTS,
+  DISTRICT_QUESTS,
   ITEMS,
   NPC_CUSTOMERS,
   PROPERTIES,
@@ -15,16 +30,19 @@ import {
 import {
   computeDealAcceptance,
   computeStreetFairPrice,
+  getDistrictNoInfluenceMessage,
+  getDistrictProgressInfo,
   getStoryChapterProgress,
+  isDistrictBusinessUnlocked,
 } from '../game/gameLogic';
-import { GameState, InteractionTarget } from '../game/types';
+import { DistrictId, GameState, InteractionTarget } from '../game/types';
 
 interface InteractionModalProps {
   target: InteractionTarget;
   state: GameState;
   onClose: () => void;
   onExecuteDeal: (npcId: string, itemId: string, qty: number, totalOffer: number) => void;
-  onBuyWholesale: (itemId: string, qty: number, surcharge: number) => void;
+  onBuyWholesale: (itemId: string, qty: number, surcharge: number, supplierId?: string) => void;
   onBuyProperty: (propertyId: string) => void;
   onStartCraft: (propertyId: string, recipeId: string) => void;
   onTransferItem: (propertyId: string, itemId: string, qty: number, toStorage: boolean) => void;
@@ -33,6 +51,8 @@ interface InteractionModalProps {
   onAtmTransfer: (amount: number, toBank: boolean) => void;
   onDeliverOrder: (orderId: string) => void;
   onCartelAction: (npcId: string, action: 'talk' | 'tribute' | 'deliver_pack') => void;
+  onStartDistrictQuest: (districtId: DistrictId) => void;
+  onDefeatDistrictBenzie: (districtId: DistrictId) => void;
 }
 
 export const InteractionModal: React.FC<InteractionModalProps> = ({
@@ -49,6 +69,8 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
   onAtmTransfer,
   onDeliverOrder,
   onCartelAction,
+  onStartDistrictQuest,
+  onDefeatDistrictBenzie,
 }) => {
   const backpackUsed = getBackpackCount(state.backpack);
   const backpackCap = getBackpackCapacity(state);
@@ -135,27 +157,62 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
           {/* 1. NPC STREET DEAL */}
           {target.kind === 'npc' && npc && (
             <div className="space-y-4">
-              <div className="flex items-center justify-between rounded border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs">
-                <div>
-                  <span className="text-zinc-400">Vorliebe:</span>{' '}
-                  <span className="font-semibold text-emerald-400">
-                    {ITEMS[npc.preferredItemId]?.name}
-                  </span>
-                </div>
-                <div>
-                  <span className="text-zinc-400">Vertrauen:</span>{' '}
-                  <span className="font-mono-num font-semibold text-amber-400">
-                    {state.npcLoyalty[npc.id] ?? npc.loyalty}%
-                  </span>
-                </div>
-              </div>
-
-              {carriedProducts.length === 0 ? (
-                <div className="rounded border border-zinc-800 bg-zinc-900/70 p-4 text-sm text-zinc-300">
-                  Du hast aktuell keine verkaufsfertige Ware im Rucksack. Kaufe Rohstoffe beim
-                  Lieferanten und verarbeite sie an der Werkbank deiner Hafen-Garage.
+              {!isDistrictBusinessUnlocked(state, npc.district) ? (
+                <div className="rounded-lg border border-amber-700/70 bg-amber-950/35 p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span>Dealen in {DISTRICTS[npc.district].name} noch gesperrt</span>
+                  </div>
+                  <p className="text-xs leading-relaxed text-zinc-200">
+                    {getDistrictNoInfluenceMessage(npc.district)}
+                  </p>
+                  <div className="rounded border border-zinc-800 bg-zinc-900/90 p-3 text-xs text-zinc-300 space-y-1">
+                    <div>
+                      <span className="text-zinc-400">Benzies-Fraktion:</span>{' '}
+                      <strong className="text-red-300">
+                        {DISTRICT_QUESTS[npc.district].benzieFactionName}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-zinc-400">Status:</span>{' '}
+                      <strong className="text-amber-300">
+                        {getDistrictProgressInfo(state, npc.district).statusLabel}
+                      </strong>
+                    </div>
+                  </div>
+                  {!getDistrictProgressInfo(state, npc.district).questStarted && (
+                    <button
+                      onClick={() => onStartDistrictQuest(npc.district)}
+                      className="flex w-full items-center justify-center gap-2 rounded bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500"
+                    >
+                      <Compass className="h-4 w-4" />
+                      Gebietsquest „{DISTRICT_QUESTS[npc.district].questTitle}“ starten
+                    </button>
+                  )}
                 </div>
               ) : (
+                <>
+                  <div className="flex items-center justify-between rounded border border-zinc-800 bg-zinc-900 px-3.5 py-2.5 text-xs">
+                    <div>
+                      <span className="text-zinc-400">Vorliebe:</span>{' '}
+                      <span className="font-semibold text-emerald-400">
+                        {ITEMS[npc.preferredItemId]?.name}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-zinc-400">Vertrauen:</span>{' '}
+                      <span className="font-mono-num font-semibold text-amber-400">
+                        {state.npcLoyalty[npc.id] ?? npc.loyalty}%
+                      </span>
+                    </div>
+                  </div>
+
+                  {carriedProducts.length === 0 ? (
+                    <div className="rounded border border-zinc-800 bg-zinc-900/70 p-4 text-sm text-zinc-300">
+                      Du hast aktuell keine verkaufsfertige Ware im Rucksack. Kaufe Rohstoffe beim
+                      Lieferanten und verarbeite sie an der Werkbank deiner Hafen-Garage.
+                    </div>
+                  ) : (
                 <>
                   <div className="space-y-2">
                     <label className="block text-xs font-medium text-zinc-400">
@@ -263,58 +320,83 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
                   </button>
                 </>
               )}
+                </>
+              )}
             </div>
           )}
 
           {/* 2. SUPPLIER WHOLESALE */}
           {target.kind === 'supplier' && supplier && (
             <div className="space-y-3">
-              <div className="flex items-center justify-between text-xs text-zinc-400">
-                <span>Bargeld: <strong className="font-mono-num text-emerald-400">${state.cash.toLocaleString('de-DE')}</strong></span>
-                <span>Rucksack: <strong className="font-mono-num text-zinc-200">{backpackUsed} / {backpackCap}</strong></span>
-              </div>
-
-              {supplier.itemIds.map((itemId) => {
-                const item = ITEMS[itemId];
-                const locked = state.level < item.minLevel;
-                const canAfford1 = state.cash >= item.buyPrice && backpackUsed < backpackCap;
-                const canAfford5 = state.cash >= item.buyPrice * 5 && backpackUsed + 5 <= backpackCap;
-                return (
-                  <div
-                    key={itemId}
-                    className="flex items-center justify-between gap-3 rounded border border-zinc-800 bg-zinc-900 p-3"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-zinc-100">{item.name}</span>
-                        {locked && (
-                          <span className="text-xs text-amber-400">Ab Level {item.minLevel}</span>
-                        )}
-                      </div>
-                      <p className="text-xs text-zinc-400">{item.description}</p>
-                      <div className="font-mono-num mt-1 text-xs text-emerald-400">
-                        ${item.buyPrice} / Stück
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      <button
-                        disabled={locked || !canAfford1}
-                        onClick={() => onBuyWholesale(itemId, 1, 0)}
-                        className="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
-                      >
-                        +1
-                      </button>
-                      <button
-                        disabled={locked || !canAfford5}
-                        onClick={() => onBuyWholesale(itemId, 5, 0)}
-                        className="rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
-                      >
-                        +5
-                      </button>
-                    </div>
+              {!isDistrictBusinessUnlocked(state, supplier.district) ? (
+                <div className="rounded-lg border border-amber-700/70 bg-amber-950/35 p-4 space-y-3">
+                  <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                    <Lock className="h-4 w-4 shrink-0" />
+                    <span>Lokaler Lieferant in {DISTRICTS[supplier.district].name} gesperrt</span>
                   </div>
-                );
-              })}
+                  <p className="text-xs leading-relaxed text-zinc-200">
+                    {getDistrictNoInfluenceMessage(supplier.district)}
+                  </p>
+                  {!getDistrictProgressInfo(state, supplier.district).questStarted && (
+                    <button
+                      onClick={() => onStartDistrictQuest(supplier.district)}
+                      className="flex w-full items-center justify-center gap-2 rounded bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500"
+                    >
+                      <Compass className="h-4 w-4" />
+                      Gebietsquest „{DISTRICT_QUESTS[supplier.district].questTitle}“ starten
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between text-xs text-zinc-400">
+                    <span>Bargeld: <strong className="font-mono-num text-emerald-400">${state.cash.toLocaleString('de-DE')}</strong></span>
+                    <span>Rucksack: <strong className="font-mono-num text-zinc-200">{backpackUsed} / {backpackCap}</strong></span>
+                  </div>
+
+                  {supplier.itemIds.map((itemId) => {
+                    const item = ITEMS[itemId];
+                    const locked = state.level < item.minLevel;
+                    const canAfford1 = state.cash >= item.buyPrice && backpackUsed < backpackCap;
+                    const canAfford5 = state.cash >= item.buyPrice * 5 && backpackUsed + 5 <= backpackCap;
+                    return (
+                      <div
+                        key={itemId}
+                        className="flex items-center justify-between gap-3 rounded border border-zinc-800 bg-zinc-900 p-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-sm font-semibold text-zinc-100">{item.name}</span>
+                            {locked && (
+                              <span className="text-xs text-amber-400">Ab Level {item.minLevel}</span>
+                            )}
+                          </div>
+                          <p className="text-xs text-zinc-400">{item.description}</p>
+                          <div className="font-mono-num mt-1 text-xs text-emerald-400">
+                            ${item.buyPrice} / Stück
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            disabled={locked || !canAfford1}
+                            onClick={() => onBuyWholesale(itemId, 1, 0, supplier.id)}
+                            className="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+                          >
+                            +1
+                          </button>
+                          <button
+                            disabled={locked || !canAfford5}
+                            onClick={() => onBuyWholesale(itemId, 5, 0, supplier.id)}
+                            className="rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+                          >
+                            +5
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </>
+              )}
             </div>
           )}
 
@@ -350,17 +432,36 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
                       </div>
                     </div>
                   </div>
-                  <button
-                    disabled={state.bank < property.price || state.level < property.minLevel}
-                    onClick={() => onBuyProperty(property.id)}
-                    className="w-full rounded bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                  >
-                    {state.level < property.minLevel
-                      ? `Benötigt Level ${property.minLevel}`
-                      : state.bank < property.price
-                        ? 'Nicht genug Guthaben auf Bankkonto (am ATM einzahlen)'
-                        : `Geschäft für $${property.price.toLocaleString('de-DE')} kaufen`}
-                  </button>
+                  {!isDistrictBusinessUnlocked(state, property.district) ? (
+                    <div className="rounded-lg border border-amber-700/70 bg-amber-950/35 p-3.5 space-y-2 text-xs">
+                      <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                        <Lock className="h-3.5 w-3.5 shrink-0" />
+                        <span>Erkundung möglich · Kauf in {DISTRICTS[property.district].name} gesperrt</span>
+                      </div>
+                      <p className="text-zinc-200">{getDistrictNoInfluenceMessage(property.district)}</p>
+                      {!getDistrictProgressInfo(state, property.district).questStarted && (
+                        <button
+                          onClick={() => onStartDistrictQuest(property.district)}
+                          className="flex w-full items-center justify-center gap-1.5 rounded bg-amber-600 px-3 py-2 font-semibold text-white hover:bg-amber-500"
+                        >
+                          <Compass className="h-3.5 w-3.5" />
+                          Gebietsquest starten
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <button
+                      disabled={state.bank < property.price || state.level < property.minLevel}
+                      onClick={() => onBuyProperty(property.id)}
+                      className="w-full rounded bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                    >
+                      {state.level < property.minLevel
+                        ? `Benötigt Level ${property.minLevel}`
+                        : state.bank < property.price
+                          ? 'Nicht genug Guthaben auf Bankkonto (am ATM einzahlen)'
+                          : `Geschäft für $${property.price.toLocaleString('de-DE')} kaufen`}
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -580,104 +681,191 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
           {/* 5. ORDER DROP-OFF */}
           {target.kind === 'order_drop' && order && (
             <div className="space-y-4">
-              <div className="rounded border border-zinc-800 bg-zinc-900 p-4 text-sm">
-                <p className="text-zinc-200">
-                  <strong>{order.npcName}</strong> wartet auf{' '}
-                  <strong className="text-emerald-400">
-                    {order.quantity}x {ITEMS[order.itemId]?.name}
-                  </strong>
-                  .
-                </p>
-                <div className="font-mono-num mt-2 text-base font-bold text-amber-400">
-                  Belohnung: ${order.offerTotal.toLocaleString('de-DE')}
+              {!isDistrictBusinessUnlocked(state, order.district) ? (
+                <div className="rounded-lg border border-amber-700/70 bg-amber-950/35 p-4 space-y-2 text-xs">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-300">
+                    <Lock className="h-4 w-4" />
+                    <span>Übergabe in {DISTRICTS[order.district].name} gesperrt</span>
+                  </div>
+                  <p className="text-zinc-200">{getDistrictNoInfluenceMessage(order.district)}</p>
                 </div>
-                <div className="mt-1 text-xs text-zinc-400">
-                  Im Rucksack: {state.backpack[order.itemId] ?? 0}x
-                </div>
-              </div>
-              <button
-                disabled={(state.backpack[order.itemId] ?? 0) < order.quantity}
-                onClick={() => onDeliverOrder(order.id)}
-                className="w-full rounded bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-              >
-                {(state.backpack[order.itemId] ?? 0) < order.quantity
-                  ? 'Nicht genügend Ware im Rucksack'
-                  : 'Lieferung übergeben & kassieren'}
-              </button>
+              ) : (
+                <>
+                  <div className="rounded border border-zinc-800 bg-zinc-900 p-4 text-sm">
+                    <p className="text-zinc-200">
+                      <strong>{order.npcName}</strong> wartet auf{' '}
+                      <strong className="text-emerald-400">
+                        {order.quantity}x {ITEMS[order.itemId]?.name}
+                      </strong>
+                      .
+                    </p>
+                    <div className="font-mono-num mt-2 text-base font-bold text-amber-400">
+                      Belohnung: ${order.offerTotal.toLocaleString('de-DE')}
+                    </div>
+                    <div className="mt-1 text-xs text-zinc-400">
+                      Im Rucksack: {state.backpack[order.itemId] ?? 0}x
+                    </div>
+                  </div>
+                  <button
+                    disabled={(state.backpack[order.itemId] ?? 0) < order.quantity}
+                    onClick={() => onDeliverOrder(order.id)}
+                    className="w-full rounded bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    {(state.backpack[order.itemId] ?? 0) < order.quantity
+                      ? 'Nicht genügend Ware im Rucksack'
+                      : 'Lieferung übergeben & kassieren'}
+                  </button>
+                </>
+              )}
             </div>
           )}
 
-          {/* 6. BENZIE CARTEL NPC DIALOG & MISSIONS */}
-          {target.kind === 'cartel_npc' && cartelNpc && (
-            <div className="space-y-4">
-              <div className="rounded-lg border border-red-800/70 bg-gradient-to-br from-red-950/60 to-zinc-900 p-4 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="flex items-center gap-1.5 font-bold text-amber-300">
-                    {cartelNpc.isBoss ? (
-                      <Crown className="h-4 w-4 text-amber-400" />
-                    ) : (
-                      <Skull className="h-4 w-4 text-red-400" />
-                    )}
-                    Benzie-Kartell · {getBenzieRankTitle(state.benzieRep)}
-                  </span>
-                  <span className="font-mono-num font-bold text-red-300">
-                    Ruf: {state.benzieRep >= 0 ? `+${state.benzieRep}` : state.benzieRep} / 100
-                  </span>
-                </div>
-                <p className="text-xs leading-relaxed text-zinc-200">„{cartelNpc.dialogIntro}“</p>
-              </div>
-
-              {activeChapter && (
-                <div className="rounded border border-zinc-800 bg-zinc-900 p-3 text-xs space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-amber-300">{activeChapter.title}</span>
-                    <span className="font-mono-num text-zinc-400">
-                      {Math.min(
-                        getStoryChapterProgress(state, activeChapter),
-                        activeChapter.targetValue
-                      )}{' '}
-                      / {activeChapter.targetValue}
+          {/* 6. BENZIE CARTEL NPC DIALOG, DISTRICT QUEST & BOSS FIGHT */}
+          {target.kind === 'cartel_npc' && cartelNpc && (() => {
+            const dqInfo = getDistrictProgressInfo(state, cartelNpc.district);
+            return (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-red-800/70 bg-gradient-to-br from-red-950/60 to-zinc-900 p-4 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5 font-bold text-amber-300">
+                      {cartelNpc.isBoss ? (
+                        <Crown className="h-4 w-4 text-amber-400" />
+                      ) : (
+                        <Skull className="h-4 w-4 text-red-400" />
+                      )}
+                      {dqInfo.questDef.benzieFactionName} · {getBenzieRankTitle(state.benzieRep)}
+                    </span>
+                    <span className="font-mono-num font-bold text-red-300">
+                      Ruf: {state.benzieRep >= 0 ? `+${state.benzieRep}` : state.benzieRep} / 100
                     </span>
                   </div>
-                  <p className="text-zinc-300">{activeChapter.objectiveLabel}</p>
+                  <p className="text-xs leading-relaxed text-zinc-200">„{cartelNpc.dialogIntro}“</p>
                 </div>
-              )}
 
-              <div className="grid grid-cols-1 gap-2.5">
-                <button
-                  onClick={() => onCartelAction(cartelNpc.id, 'talk')}
-                  className="flex items-center justify-between rounded border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800"
-                >
-                  <span>Lagebericht & Respekt erweisen</span>
-                  <span className="font-mono-num text-emerald-400">
-                    {!state.stats.talkedToBenzie ? 'Story-Kapitel 1 + $250' : '+4 Benzie-Ruf'}
-                  </span>
-                </button>
+                {/* District Quest & Benzie Boss Takeover */}
+                <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-3.5 text-xs space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-white">
+                      Gebietsquest ({DISTRICTS[cartelNpc.district].name}): {dqInfo.questDef.questTitle}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${
+                        dqInfo.unlocked
+                          ? 'bg-emerald-600/20 text-emerald-300'
+                          : dqInfo.status === 'boss_ready'
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-red-950 text-red-300'
+                      }`}
+                    >
+                      {dqInfo.shortBadge}
+                    </span>
+                  </div>
+                  <p className="text-zinc-300">{dqInfo.questDef.questDescription}</p>
+                  <div className="space-y-1 text-[11px] text-zinc-400">
+                    <div className="flex items-center justify-between">
+                      <span>1. Gebiet besucht</span>
+                      <span className={dqInfo.visited ? 'text-emerald-400 font-semibold' : 'text-zinc-500'}>
+                        {dqInfo.visited ? 'Erledigt ✓' : 'Offen'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>2. {dqInfo.questDef.taskLabel}</span>
+                      <span
+                        className={`font-mono-num ${
+                          dqInfo.taskCurrent >= dqInfo.taskTarget ? 'text-emerald-400 font-semibold' : 'text-amber-300'
+                        }`}
+                      >
+                        {Math.min(dqInfo.taskCurrent, dqInfo.taskTarget).toLocaleString('de-DE')}/
+                        {dqInfo.taskTarget.toLocaleString('de-DE')}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between">
+                      <span>3. Mindest-Level {dqInfo.questDef.bossMinLevel}</span>
+                      <span className={state.level >= dqInfo.questDef.bossMinLevel ? 'text-emerald-400 font-semibold' : 'text-amber-300'}>
+                        Lvl {state.level}/{dqInfo.questDef.bossMinLevel}
+                      </span>
+                    </div>
+                  </div>
 
-                <button
-                  disabled={state.cash < 300}
-                  onClick={() => onCartelAction(cartelNpc.id, 'tribute')}
-                  className="flex items-center justify-between rounded bg-red-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40"
-                >
-                  <span>Kartell-Tribut entrichten ($300)</span>
-                  <span className="font-mono-num text-amber-300">+12 Ruf · +8% Einfluss</span>
-                </button>
+                  {dqInfo.unlocked ? (
+                    <div className="flex items-center gap-2 rounded bg-emerald-950/50 border border-emerald-700/60 px-3 py-2 text-emerald-300 font-semibold">
+                      <CheckCircle2 className="h-4 w-4 shrink-0" />
+                      <span>Benzies in {DISTRICTS[cartelNpc.district].name} besiegt — Handel & Geschäfte frei!</span>
+                    </div>
+                  ) : !dqInfo.questStarted ? (
+                    <button
+                      onClick={() => onStartDistrictQuest(cartelNpc.district)}
+                      className="flex w-full items-center justify-center gap-2 rounded bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-500"
+                    >
+                      <Compass className="h-4 w-4" />
+                      Gebietsquest „{dqInfo.questDef.questTitle}“ starten
+                    </button>
+                  ) : (
+                    <button
+                      disabled={!dqInfo.canChallengeBoss}
+                      onClick={() => onDefeatDistrictBenzie(cartelNpc.district)}
+                      className="flex w-full items-center justify-center gap-2 rounded bg-red-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-red-500 disabled:opacity-40"
+                    >
+                      <Swords className="h-4 w-4" />
+                      {dqInfo.canChallengeBoss
+                        ? `${cartelNpc.name} besiegen ($${dqInfo.questDef.bossCombatCost} · +$${dqInfo.questDef.rewardCash} Belohnung)`
+                        : `Voraussetzungen fehlen (${dqInfo.questDef.bossCombatCost}$ & Aufgaben)`}
+                    </button>
+                  )}
+                </div>
 
-                <button
-                  disabled={carriedProducts.length === 0}
-                  onClick={() => onCartelAction(cartelNpc.id, 'deliver_pack')}
-                  className="flex items-center justify-between rounded bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
-                >
-                  <span>
-                    {carriedProducts.length > 0
-                      ? `Kartell-Paket liefern (1x ${carriedProducts[0].item.name})`
-                      : 'Kartell-Paket liefern (Keine Ware im Rucksack)'}
-                  </span>
-                  <span className="font-mono-num text-amber-200">+Cash & +18 Ruf</span>
-                </button>
+                {activeChapter && (
+                  <div className="rounded border border-zinc-800 bg-zinc-900 p-3 text-xs space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-amber-300">{activeChapter.title}</span>
+                      <span className="font-mono-num text-zinc-400">
+                        {Math.min(
+                          getStoryChapterProgress(state, activeChapter),
+                          activeChapter.targetValue
+                        )}{' '}
+                        / {activeChapter.targetValue}
+                      </span>
+                    </div>
+                    <p className="text-zinc-300">{activeChapter.objectiveLabel}</p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 gap-2.5">
+                  <button
+                    onClick={() => onCartelAction(cartelNpc.id, 'talk')}
+                    className="flex items-center justify-between rounded border border-zinc-700 bg-zinc-900 px-4 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800"
+                  >
+                    <span>Lagebericht & Respekt erweisen</span>
+                    <span className="font-mono-num text-emerald-400">
+                      {!state.stats.talkedToBenzie ? 'Story-Kapitel 1 + $250' : '+4 Benzie-Ruf'}
+                    </span>
+                  </button>
+
+                  <button
+                    disabled={state.cash < 300}
+                    onClick={() => onCartelAction(cartelNpc.id, 'tribute')}
+                    className="flex items-center justify-between rounded bg-red-800 px-4 py-2.5 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-40"
+                  >
+                    <span>Kartell-Tribut entrichten ($300)</span>
+                    <span className="font-mono-num text-amber-300">+12 Ruf · +8% Einfluss</span>
+                  </button>
+
+                  <button
+                    disabled={carriedProducts.length === 0}
+                    onClick={() => onCartelAction(cartelNpc.id, 'deliver_pack')}
+                    className="flex items-center justify-between rounded bg-emerald-600 px-4 py-2.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    <span>
+                      {carriedProducts.length > 0
+                        ? `Kartell-Paket liefern (1x ${carriedProducts[0].item.name})`
+                        : 'Kartell-Paket liefern (Keine Ware im Rucksack)'}
+                    </span>
+                    <span className="font-mono-num text-amber-200">+Cash & +18 Ruf</span>
+                  </button>
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
       </div>
     </div>
