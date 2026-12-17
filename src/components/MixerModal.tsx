@@ -16,8 +16,8 @@ export const MixerModal: React.FC<MixerModalProps> = ({ state, onClose, onExecut
   const [lastResult, setLastResult] = useState<MixingResultDef | null>(null);
 
   const availableItems = Object.entries(state.backpack)
-    .filter(([id, qty]) => qty > 0 && (ITEMS[id]?.category === 'raw' || ITEMS[id]?.category === 'supply' || ITEMS[id]?.category === 'product'))
-    .map(([id, qty]) => ({ id, item: ITEMS[id], qty }));
+    .filter(([id, qty]) => qty > 0 && Boolean(ITEMS[id]) && (ITEMS[id]?.category === 'raw' || ITEMS[id]?.category === 'supply' || ITEMS[id]?.category === 'product'))
+    .map(([id, qty]) => ({ id, item: ITEMS[id]!, qty }));
 
   const handleSelect = (id: string) => {
     if (isMixing || lastResult) return;

@@ -56,97 +56,114 @@ export function saveGameToStorage(state: GameState): void {
   }
 }
 
-export function loadGameFromStorage(): GameState | null {
-  try {
-    const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<GameState>;
-    const base = createInitialGameState();
-    const defaultTerritories = createInitialTerritoryControl();
-    const mergedTerritories: Record<DistrictId, TerritoryControlState> = { ...defaultTerritories };
-    if (parsed.territoryControl) {
-      for (const id of DISTRICT_ORDER) {
-        if (parsed.territoryControl[id]) {
-          mergedTerritories[id] = {
-            ...defaultTerritories[id],
-            ...parsed.territoryControl[id],
-            influences: {
-              ...defaultTerritories[id].influences,
-              ...(parsed.territoryControl[id].influences ?? {}),
-            },
-          };
-        }
+export function parseGameState(parsed: Partial<GameState>): GameState {
+  const base = createInitialGameState();
+  const defaultTerritories = createInitialTerritoryControl();
+  const mergedTerritories: Record<DistrictId, TerritoryControlState> = { ...defaultTerritories };
+  if (parsed.territoryControl) {
+    for (const id of DISTRICT_ORDER) {
+      if (parsed.territoryControl[id]) {
+        mergedTerritories[id] = {
+          ...defaultTerritories[id],
+          ...parsed.territoryControl[id],
+          influences: {
+            ...defaultTerritories[id].influences,
+            ...(parsed.territoryControl[id].influences ?? {}),
+          },
+        };
       }
     }
+  }
 
-    const defaultQuests = createInitialDistrictQuests('neu');
-    const mergedQuests: Record<DistrictId, DistrictQuestProgress> = { ...defaultQuests };
-    for (const id of DISTRICT_ORDER) {
-      const savedQ = parsed.districtQuests?.[id];
-      const legacyUnlocked = Boolean(mergedTerritories[id]?.unlocked);
-      if (savedQ) {
-        const isUnlocked = Boolean(savedQ.unlocked && savedQ.benzieDefeated);
-        mergedQuests[id] = {
-          ...defaultQuests[id],
-          ...savedQ,
-          unlocked: isUnlocked,
-          status: isUnlocked
-            ? 'unlocked'
-            : savedQ.status === 'boss_ready' || savedQ.status === 'quest_active'
-              ? savedQ.status
-              : 'explorable',
-        };
-      } else if (legacyUnlocked) {
-        mergedQuests[id] = {
-          status: 'unlocked',
-          visited: true,
-          questStarted: true,
-          benzieDefeated: true,
-          unlocked: true,
-        };
-      }
-      mergedTerritories[id] = {
-        ...mergedTerritories[id],
-        unlocked: mergedQuests[id].unlocked,
+  const defaultQuests = createInitialDistrictQuests('neu');
+  const mergedQuests: Record<DistrictId, DistrictQuestProgress> = { ...defaultQuests };
+  for (const id of DISTRICT_ORDER) {
+    const savedQ = parsed.districtQuests?.[id];
+    const legacyUnlocked = Boolean(mergedTerritories[id]?.unlocked);
+    if (savedQ) {
+      const isUnlocked = Boolean(savedQ.unlocked && savedQ.benzieDefeated);
+      mergedQuests[id] = {
+        ...defaultQuests[id],
+        ...savedQ,
+        unlocked: isUnlocked,
+        status: isUnlocked
+          ? 'unlocked'
+          : savedQ.status === 'boss_ready' || savedQ.status === 'quest_active'
+            ? savedQ.status
+            : 'explorable',
+      };
+    } else if (legacyUnlocked) {
+      mergedQuests[id] = {
+        status: 'unlocked',
+        visited: true,
+        questStarted: true,
+        benzieDefeated: true,
+        unlocked: true,
       };
     }
+    mergedTerritories[id] = {
+      ...mergedTerritories[id],
+      unlocked: mergedQuests[id].unlocked,
+    };
+  }
 
-    const defaultHouses = createInitialPlayerHouses();
-    const mergedHouses = { ...defaultHouses };
-    if (parsed.houses) {
-      for (const hid of Object.keys(defaultHouses)) {
-        const isStarter = Boolean(HOUSE_BY_ID[hid]?.isStarterHouse);
-        if (parsed.houses[hid]) {
-          mergedHouses[hid] = {
-            ...defaultHouses[hid],
-            ...parsed.houses[hid],
-            owned: isStarter ? true : Boolean(parsed.houses[hid].owned),
-            furniture: Array.isArray(parsed.houses[hid].furniture) ? parsed.houses[hid].furniture : [],
-            allowedVisitors: Array.isArray(parsed.houses[hid].allowedVisitors)
-              ? parsed.houses[hid].allowedVisitors
-              : [],
-          };
-        }
+  const defaultHouses = createInitialPlayerHouses();
+  const mergedHouses = { ...defaultHouses };
+  if (parsed.houses) {
+    for (const hid of Object.keys(defaultHouses)) {
+      const isStarter = Boolean(HOUSE_BY_ID[hid]?.isStarterHouse);
+      if (parsed.houses[hid]) {
+        mergedHouses[hid] = {
+          ...defaultHouses[hid],
+          ...parsed.houses[hid],
+          owned: isStarter ? true : Boolean(parsed.houses[hid].owned),
+          furniture: Array.isArray(parsed.houses[hid].furniture) ? parsed.houses[hid].furniture : [],
+          allowedVisitors: Array.isArray(parsed.houses[hid].allowedVisitors)
+            ? parsed.houses[hid].allowedVisitors
+            : [],
+        };
       }
     }
+  }
 
-    return {
-      ...base,
-      ...parsed,
-      stats: { ...base.stats, ...(parsed.stats ?? {}) },
-      properties: { ...base.properties, ...(parsed.properties ?? {}) },
-      houses: mergedHouses,
-      backpack: parsed.backpack ?? base.backpack,
-      upgrades: parsed.upgrades ?? base.upgrades,
-      activeBatches: parsed.activeBatches ?? [],
-      orders: parsed.orders ?? base.orders,
-      completedMissionIds: parsed.completedMissionIds ?? [],
-      completedStoryChapters: parsed.completedStoryChapters ?? [],
-      factionRelations: { ...base.factionRelations, ...(parsed.factionRelations ?? {}) },
-      npcLoyalty: { ...base.npcLoyalty, ...(parsed.npcLoyalty ?? {}) },
-      territoryControl: mergedTerritories,
-      districtQuests: mergedQuests,
-    };
+  return {
+    ...base,
+    ...parsed,
+    stats: { ...base.stats, ...(parsed.stats ?? {}) },
+    properties: { ...base.properties, ...(parsed.properties ?? {}) },
+    houses: mergedHouses,
+    backpack: parsed.backpack ?? base.backpack,
+    upgrades: parsed.upgrades ?? base.upgrades,
+    activeBatches: parsed.activeBatches ?? [],
+    orders: parsed.orders ?? base.orders,
+    completedMissionIds: parsed.completedMissionIds ?? [],
+    completedStoryChapters: parsed.completedStoryChapters ?? [],
+    factionRelations: { ...base.factionRelations, ...(parsed.factionRelations ?? {}) },
+    npcLoyalty: { ...base.npcLoyalty, ...(parsed.npcLoyalty ?? {}) },
+    territoryControl: mergedTerritories,
+    districtQuests: mergedQuests,
+    playerPosition: parsed.playerPosition
+      ? {
+          x: Number(parsed.playerPosition.x),
+          y: Number(parsed.playerPosition.y ?? 0),
+          z: Number(parsed.playerPosition.z),
+          yaw: Number(parsed.playerPosition.yaw ?? 0),
+          district: parsed.playerPosition.district ?? 'downtown',
+        }
+      : undefined,
+    playerName: parsed.playerName ?? 'Spieler',
+    playTimeSec: Number(parsed.playTimeSec ?? 0),
+    activeSlotIndex: Number(parsed.activeSlotIndex ?? 1),
+    slotName: parsed.slotName ?? 'Speicherplatz 1',
+  };
+}
+
+export function loadGameFromStorage(explicitRaw?: string | null): GameState | null {
+  try {
+    const raw = explicitRaw !== undefined ? explicitRaw : localStorage.getItem(SAVE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    return parseGameState(parsed);
   } catch {
     return null;
   }

@@ -43,6 +43,7 @@ import {
 } from '../game/gameData';
 import { getDistrictProgressInfo, isDistrictBusinessUnlocked } from '../game/gameLogic';
 import { HOUSES } from '../game/housesData';
+import { WORLD_SHOPS } from '../game/shopsData';
 import { DistrictId, GameState, MinimapEntity } from '../game/types';
 
 interface CityMapPanelProps {
@@ -57,6 +58,7 @@ interface CityMapPanelProps {
   onStartDistrictQuest: (districtId: DistrictId) => void;
   onDefeatDistrictBenzie: (districtId: DistrictId) => void;
   onOpenHouseModal?: (houseId: string) => void;
+  onOpenShopModal?: (shopId: string) => void;
   onCloseTablet: () => void;
 }
 
@@ -66,6 +68,7 @@ type FilterMode = 'all' | 'houses' | 'shops' | 'key';
 interface MapPinItem {
   id: string;
   houseId?: string;
+  shopId?: string;
   houseUnlocked?: boolean;
   name: string;
   shortLabel: string;
@@ -216,6 +219,7 @@ export const CityMapPanel: React.FC<CityMapPanelProps> = ({
   onStartDistrictQuest,
   onDefeatDistrictBenzie,
   onOpenHouseModal,
+  onOpenShopModal,
   onCloseTablet,
 }) => {
   const [selectedId, setSelectedId] = useState<DistrictId>(currentDistrict);
@@ -265,6 +269,23 @@ export const CityMapPanel: React.FC<CityMapPanelProps> = ({
         stroke: owned ? '#ecfdf5' : unlocked ? '#fef3c7' : '#cbd5e1',
         owned,
         price: isStarter ? undefined : house.price,
+        priority: 1,
+      });
+    }
+
+    for (const shop of WORLD_SHOPS) {
+      pins.push({
+        id: shop.id,
+        shopId: shop.id,
+        name: shop.name,
+        shortLabel: shop.name.split(' ')[0],
+        subtitle: `${shop.subtitle} · Verkäufer: ${shop.vendorName}`,
+        category: 'shops',
+        district: shop.district,
+        x: shop.doorPos.x,
+        z: shop.doorPos.z,
+        color: shop.accentColor,
+        stroke: '#ffffff',
         priority: 1,
       });
     }

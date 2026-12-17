@@ -242,5 +242,7 @@ export type WorldActionPayload =
   | { type: 'set_house_visit_permission'; houseId: string; targetUserId?: string; allowed?: boolean; isPublicToWorld?: boolean }
   | { type: 'enter_house'; houseId: string; ownerUserId: string }
   | { type: 'leave_house' }
+  | { type: 'buy_shop_item'; shopId: string; itemId: string; quantity: number }
+  | { type: 'manual_save' }
   | { type: 'cheat_command'; command: 'give_cash' | 'unlock_all' | 'clear_heat' | 'add_xp'; amount?: number };
 

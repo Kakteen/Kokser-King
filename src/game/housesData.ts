@@ -591,9 +591,27 @@ export const FURNITURE_CATALOG: Record<string, FurnitureItemDef> = {
     description: 'Großer gewebter Teppich zur optischen Raumgestaltung.',
     color: '#991b1b',
   },
+  // Shop ID Aliases
+  f_sofa: { id: 'sofa_modern', name: 'Designer-Sofa', category: 'seating', price: 180, size: { w: 2.4, d: 1.0, h: 0.9 }, description: 'Gemütliches 3-Sitzer Stoffsofa.', color: '#475569' },
+  f_armchair: { id: 'armchair_leather', name: 'Leder-Sessel', category: 'seating', price: 110, size: { w: 1.05, d: 1.0, h: 0.95 }, description: 'Klassischer Lounge-Sessel.', color: '#78350f' },
+  f_chair: { id: 'chair_office', name: 'Büro- & Esstischstuhl', category: 'seating', price: 75, size: { w: 0.65, d: 0.65, h: 0.95 }, description: 'Ergonomischer Stuhl.', color: '#1e293b' },
+  f_table: { id: 'table_wood', name: 'Eichen-Esstisch', category: 'tables', price: 130, size: { w: 2.0, d: 1.1, h: 0.8 }, description: 'Massiver Holztisch.', color: '#92400e' },
+  f_desk: { id: 'desk_office', name: 'Chef-Schreibtisch', category: 'tables', price: 190, size: { w: 2.1, d: 0.95, h: 0.8 }, description: 'Moderner Schreibtisch.', color: '#27272a' },
+  f_bed_single: { id: 'bed_single', name: 'Einzelbett', category: 'beds', price: 160, size: { w: 1.3, d: 2.1, h: 0.75 }, description: 'Kompaktes Bett.', color: '#334155' },
+  f_bed_king: { id: 'bed_king', name: 'King-Size Luxusbett', category: 'beds', price: 420, size: { w: 2.2, d: 2.3, h: 0.95 }, description: 'Breites Doppelbett.', color: '#581c87' },
+  f_shelf: { id: 'shelf_storage', name: 'Schwerlast-Regal', category: 'storage', price: 140, size: { w: 1.8, d: 0.65, h: 2.1 }, description: 'Stabiles Metallregal.', color: '#64748b' },
+  f_wardrobe: { id: 'wardrobe_classic', name: 'Kleiderschrank', category: 'storage', price: 210, size: { w: 1.7, d: 0.7, h: 2.1 }, description: 'Zweitüriger Holzschrank.', color: '#713f12' },
+  f_safe: { id: 'safe_steel', name: 'Stahl-Tresor', category: 'storage', price: 450, size: { w: 0.95, d: 0.85, h: 1.35 }, description: 'Massiver Sicherheitstresor.', color: '#18181b' },
+  f_kitchen: { id: 'kitchen_unit', name: 'Einbauküche mit Theke', category: 'kitchen', price: 380, size: { w: 2.8, d: 0.85, h: 1.0 }, description: 'Komplette Küchenzeile.', color: '#cbd5e1' },
+  f_tv: { id: 'tv_stand', name: 'Smart-TV & Lowboard', category: 'decor', price: 260, size: { w: 2.1, d: 0.6, h: 1.35 }, description: 'Großer Flachbildschirm.', color: '#0f172a' },
+  f_lamp: { id: 'lamp_floor', name: 'Stehlampe Warmweiß', category: 'decor', price: 85, size: { w: 0.5, d: 0.5, h: 1.85 }, description: 'Stilvolle Stehlampe.', color: '#fbbf24' },
+  f_rug: { id: 'rug_persian', name: 'Design-Teppich', category: 'decor', price: 150, size: { w: 3.2, d: 2.2, h: 0.05 }, description: 'Großer gewebter Teppich.', color: '#991b1b' },
+  pot_hydro_shop: { id: 'pot_hydro', name: 'Hydroponik-Blumentopf „Pro“', category: 'grow', price: 340, size: { w: 1.0, d: 1.0, h: 1.1 }, description: 'Beleuchtetes Hydro-System.', color: '#06b6d4', isPot: true, potSpeedMultiplier: 1.6, potYieldBonus: 1 },
 };
 
-export const FURNITURE_LIST: FurnitureItemDef[] = Object.values(FURNITURE_CATALOG);
+export const FURNITURE_LIST: FurnitureItemDef[] = Object.values(FURNITURE_CATALOG).filter(
+  (f, idx, arr) => arr.findIndex((x) => x.id === f.id) === idx
+);
 
 export interface SeedGrowDef {
   seedId: string;
@@ -604,11 +622,17 @@ export interface SeedGrowDef {
 
 export const SEED_GROW_CONFIG: Record<string, SeedGrowDef> = {
   samen_gruen: { seedId: 'samen_gruen', yieldItemId: 'gruenes_kraut', baseGrowSec: 18, baseYieldQty: 3 },
+  s_og_kush: { seedId: 'samen_gruen', yieldItemId: 'gruenes_kraut', baseGrowSec: 18, baseYieldQty: 3 },
   samen_sour_diesel: { seedId: 'samen_sour_diesel', yieldItemId: 'gruenes_kraut', baseGrowSec: 22, baseYieldQty: 4 },
+  s_sour_diesel: { seedId: 'samen_sour_diesel', yieldItemId: 'gruenes_kraut', baseGrowSec: 22, baseYieldQty: 4 },
   samen_purple_haze: { seedId: 'samen_purple_haze', yieldItemId: 'gold_harz', baseGrowSec: 26, baseYieldQty: 3 },
+  s_purple_haze: { seedId: 'samen_purple_haze', yieldItemId: 'gold_harz', baseGrowSec: 26, baseYieldQty: 3 },
   samen_white_widow: { seedId: 'samen_white_widow', yieldItemId: 'gold_harz', baseGrowSec: 30, baseYieldQty: 4 },
+  s_white_widow: { seedId: 'samen_white_widow', yieldItemId: 'gold_harz', baseGrowSec: 30, baseYieldQty: 4 },
   samen_blue_dream: { seedId: 'samen_blue_dream', yieldItemId: 'neon_pulver', baseGrowSec: 34, baseYieldQty: 3 },
+  s_blue_dream: { seedId: 'samen_blue_dream', yieldItemId: 'neon_pulver', baseGrowSec: 34, baseYieldQty: 3 },
   samen_gorilla_glue: { seedId: 'samen_gorilla_glue', yieldItemId: 'synthetik_kristall', baseGrowSec: 40, baseYieldQty: 3 },
+  s_gorilla_glue: { seedId: 'samen_gorilla_glue', yieldItemId: 'synthetik_kristall', baseGrowSec: 40, baseYieldQty: 3 },
 };
 
 export function createInitialPlayerHouses(): Record<string, PlayerHouseState> {

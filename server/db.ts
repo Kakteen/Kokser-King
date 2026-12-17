@@ -11,7 +11,13 @@ import {
   createInitialTerritoryControl,
 } from '../src/game/gameData.ts';
 import { HOUSE_BY_ID, createInitialPlayerHouses } from '../src/game/housesData.ts';
-import type { DistrictId, DistrictQuestProgress, PlayerHouseState } from '../src/game/types.ts';
+import type {
+  DistrictId,
+  DistrictQuestProgress,
+  GameState,
+  PlayerHouseState,
+  SaveSlotMeta,
+} from '../src/game/types.ts';
 import type {
   ChatMessageEntry,
   CityProgressPreset,
@@ -142,6 +148,25 @@ db.exec(`
     username TEXT NOT NULL,
     role TEXT NOT NULL,
     message TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS solo_save_slots (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL DEFAULT 'local',
+    slot_index INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    state_json TEXT NOT NULL,
+    play_time_sec INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(user_id, slot_index)
+  );
+
+  CREATE TABLE IF NOT EXISTS solo_save_backups (
+    id TEXT PRIMARY KEY,
+    slot_id TEXT NOT NULL,
+    state_json TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
 `);
@@ -1235,6 +1260,174 @@ export function insertWorldChat(entry: ChatMessageEntry): void {
     `INSERT INTO world_chat (id, world_id, user_id, username, role, message, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(entry.id, entry.worldId, entry.userId, entry.username, entry.role, entry.message, entry.createdAt);
+}
+
+function extractSlotMeta(row: Record<string, unknown>, slotIndex: number): SaveSlotMeta {
+  try {
+    const parsed = JSON.parse(String(row.state_json)) as Partial<GameState>;
+    const cash = Number(parsed.cash ?? 0);
+    const bank = Number(parsed.bank ?? 0);
+    const level = Number(parsed.level ?? 1);
+    const district: DistrictId = (parsed.playerPosition?.district ?? 'downtown') as DistrictId;
+    let unlockedCount = 1;
+    if (parsed.districtQuests) {
+      unlockedCount = Object.values(parsed.districtQuests).filter((q) => q.unlocked).length;
+    }
+    let housesCount = 1;
+    if (parsed.houses) {
+      housesCount = Object.values(parsed.houses).filter((h) => h.owned).length;
+    }
+    return {
+      slotIndex,
+      name: String(row.name || `Speicherplatz ${slotIndex}`),
+      updatedAt: Number(row.updated_at),
+      playTimeSec: Number(row.play_time_sec ?? parsed.playTimeSec ?? 0),
+      level,
+      cash,
+      bank,
+      district,
+      unlockedDistrictsCount: Math.max(1, unlockedCount),
+      ownedHousesCount: Math.max(1, housesCount),
+      hasData: true,
+    };
+  } catch {
+    return {
+      slotIndex,
+      name: String(row.name || `Speicherplatz ${slotIndex}`),
+      updatedAt: Number(row.updated_at),
+      playTimeSec: Number(row.play_time_sec ?? 0),
+      level: 1,
+      cash: 0,
+      bank: 0,
+      district: 'downtown',
+      unlockedDistrictsCount: 1,
+      ownedHousesCount: 1,
+      hasData: true,
+    };
+  }
+}
+
+export function listSoloSaveSlots(userId = 'local'): SaveSlotMeta[] {
+  const result: SaveSlotMeta[] = [];
+  for (let slot = 1; slot <= 3; slot++) {
+    const row = db
+      .prepare('SELECT * FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+      .get(userId, slot) as Record<string, unknown> | undefined;
+    if (row) {
+      result.push(extractSlotMeta(row, slot));
+    } else {
+      result.push({
+        slotIndex: slot,
+        name: `Speicherplatz ${slot}`,
+        updatedAt: 0,
+        playTimeSec: 0,
+        level: 1,
+        cash: 0,
+        bank: 0,
+        district: 'downtown',
+        unlockedDistrictsCount: 0,
+        ownedHousesCount: 0,
+        hasData: false,
+      });
+    }
+  }
+  return result;
+}
+
+export function getSoloSaveSlot(
+  slotIndex: number,
+  userId = 'local'
+): { meta: SaveSlotMeta; state: GameState } | null {
+  const row = db
+    .prepare('SELECT * FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+    .get(userId, slotIndex) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const meta = extractSlotMeta(row, slotIndex);
+  try {
+    const state = JSON.parse(String(row.state_json)) as GameState;
+    return { meta, state };
+  } catch {
+    return null;
+  }
+}
+
+export function saveSoloSaveSlot(
+  slotIndex: number,
+  name: string,
+  state: GameState,
+  playTimeSec = 0,
+  userId = 'local'
+): SaveSlotMeta {
+  const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
+  const id = `slot_${userId}_${safeSlot}`;
+  const now = Date.now();
+  const stateJson = JSON.stringify({ ...state, lastSavedAt: now });
+
+  // Backup existing slot state if present
+  const existing = db
+    .prepare('SELECT state_json FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+    .get(userId, safeSlot) as { state_json?: string } | undefined;
+  if (existing?.state_json) {
+    const backupId = `bkp_${crypto.randomUUID()}`;
+    db.prepare(
+      `INSERT INTO solo_save_backups (id, slot_id, state_json, created_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(backupId, id, existing.state_json, now);
+
+    // Prune older backups beyond 5 per slot
+    db.exec(`
+      DELETE FROM solo_save_backups
+      WHERE id IN (
+        SELECT id FROM solo_save_backups
+        WHERE slot_id = '${id}'
+        ORDER BY created_at DESC
+        LIMIT -1 OFFSET 5
+      )
+    `);
+  }
+
+  db.prepare(
+    `INSERT INTO solo_save_slots (id, user_id, slot_index, name, state_json, play_time_sec, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, slot_index) DO UPDATE SET
+       name = excluded.name,
+       state_json = excluded.state_json,
+       play_time_sec = excluded.play_time_sec,
+       updated_at = excluded.updated_at`
+  ).run(id, userId, safeSlot, name || `Speicherplatz ${safeSlot}`, stateJson, playTimeSec, now, now);
+
+  const row = db
+    .prepare('SELECT * FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+    .get(userId, safeSlot) as Record<string, unknown>;
+  return extractSlotMeta(row, safeSlot);
+}
+
+export function renameSoloSaveSlot(slotIndex: number, newName: string, userId = 'local'): boolean {
+  const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
+  const cleanName = newName.trim() || `Speicherplatz ${safeSlot}`;
+  const res = db
+    .prepare('UPDATE solo_save_slots SET name = ?, updated_at = ? WHERE user_id = ? AND slot_index = ?')
+    .run(cleanName, Date.now(), userId, safeSlot);
+  return res.changes > 0;
+}
+
+export function deleteSoloSaveSlot(slotIndex: number, userId = 'local'): boolean {
+  const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
+  // Backup before deleting
+  const existing = db
+    .prepare('SELECT id, state_json FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+    .get(userId, safeSlot) as { id?: string; state_json?: string } | undefined;
+  if (existing?.state_json && existing.id) {
+    db.prepare(
+      `INSERT INTO solo_save_backups (id, slot_id, state_json, created_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(`del_bkp_${crypto.randomUUID()}`, existing.id, existing.state_json, Date.now());
+  }
+
+  const res = db
+    .prepare('DELETE FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
+    .run(userId, safeSlot);
+  return res.changes > 0;
 }
 
 // Keep unused import guard clean if needed

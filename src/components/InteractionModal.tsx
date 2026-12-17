@@ -565,7 +565,7 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
                             className="flex items-center justify-between rounded border border-zinc-800 bg-zinc-950 px-2.5 py-1.5"
                           >
                             <span className="truncate text-zinc-300">
-                              {ITEMS[id].name} ({inPack}/{inStore})
+                              {ITEMS[id]?.name ?? id} ({inPack}/{inStore})
                             </span>
                             <div className="flex gap-1">
                               <button

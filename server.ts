@@ -13,10 +13,12 @@ import {
   createWorldInvite,
   db,
   deleteSession,
+  deleteSoloSaveSlot,
   deleteWorldById,
   ensureWorldMember,
   findUserByUsername,
   getMemberRole,
+  getSoloSaveSlot,
   getUserById,
   getUserByToken,
   getWorldByInviteCode,
@@ -27,15 +29,18 @@ import {
   listIncomingWorldInvites,
   listPendingInvitesForWorld,
   listPublicWorlds,
+  listSoloSaveSlots,
   listWorldChat,
   listWorldMembers,
   listWorldsForUser,
   loadOrCreatePlayerWorldState,
   loadSharedWorldState,
   removeWorldMember,
+  renameSoloSaveSlot,
   resetWorldData,
   respondFriendRequest,
   respondWorldInvite,
+  saveSoloSaveSlot,
   searchUsersByPrefix,
   sendFriendRequest,
   setWorldMemberRole,
@@ -146,6 +151,19 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): voi
   next();
 }
 
+function optionalAuth(req: AuthedRequest, _res: Response, next: NextFunction): void {
+  const token = extractBearerToken(req);
+  if (token) {
+    const user = getUserByToken(token);
+    if (user) {
+      req.user = user;
+      req.authToken = token;
+      touchUserSeen(user.id);
+    }
+  }
+  next();
+}
+
 // ==========================================
 // AUTH ROUTES
 // ==========================================
@@ -206,6 +224,80 @@ app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res: Response) =>
 
 app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res: Response) => {
   res.json({ user: req.user });
+});
+
+// ==========================================
+// SOLO SAVE SLOTS ROUTES
+// ==========================================
+
+app.get('/api/save-slots', optionalAuth, (req: AuthedRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || 'local';
+    const slots = listSoloSaveSlots(userId);
+    res.json({ slots });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Speicherstände konnten nicht geladen werden.' });
+  }
+});
+
+app.get('/api/save-slots/:slotIndex', optionalAuth, (req: AuthedRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || 'local';
+    const slotIndex = Number(req.params.slotIndex);
+    const data = getSoloSaveSlot(slotIndex, userId);
+    if (!data) {
+      res.status(404).json({ error: 'Speicherplatz ist leer oder existiert nicht.' });
+      return;
+    }
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Laden fehlgeschlagen.' });
+  }
+});
+
+app.post('/api/save-slots/:slotIndex', optionalAuth, (req: AuthedRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || 'local';
+    const slotIndex = Number(req.params.slotIndex);
+    const state = req.body?.state;
+    if (!state || typeof state !== 'object') {
+      res.status(400).json({ error: 'Ungültiger Spielstand.' });
+      return;
+    }
+    const name = String(req.body?.name ?? `Speicherplatz ${slotIndex}`);
+    const playTimeSec = Number(req.body?.playTimeSec ?? 0);
+    const meta = saveSoloSaveSlot(slotIndex, name, state, playTimeSec, userId);
+    res.json({ ok: true, slot: meta });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Speichern fehlgeschlagen.' });
+  }
+});
+
+app.patch('/api/save-slots/:slotIndex/rename', optionalAuth, (req: AuthedRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || 'local';
+    const slotIndex = Number(req.params.slotIndex);
+    const name = String(req.body?.name ?? '').trim();
+    if (!name) {
+      res.status(400).json({ error: 'Name darf nicht leer sein.' });
+      return;
+    }
+    const ok = renameSoloSaveSlot(slotIndex, name, userId);
+    res.json({ ok });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Umbenennen fehlgeschlagen.' });
+  }
+});
+
+app.delete('/api/save-slots/:slotIndex', optionalAuth, (req: AuthedRequest, res: Response) => {
+  try {
+    const userId = req.user?.id || 'local';
+    const slotIndex = Number(req.params.slotIndex);
+    const ok = deleteSoloSaveSlot(slotIndex, userId);
+    res.json({ ok });
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Löschen fehlgeschlagen.' });
+  }
 });
 
 // ==========================================

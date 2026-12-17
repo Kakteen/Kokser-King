@@ -18,7 +18,15 @@ import { HouseInteriorHud } from './components/HouseInteriorHud';
 import { HouseModal } from './components/HouseModal';
 import { InteractionModal } from './components/InteractionModal';
 import { MainMenuWorlds } from './components/MainMenuWorlds';
+import { SaveControlBar, type SaveButtonStatus } from './components/SaveControlBar';
+import { SaveSlotsModal } from './components/SaveSlotsModal';
+import { ShopModal } from './components/ShopModal';
 import { Minimap } from './components/Minimap';
+import {
+  getActiveSlotIndex,
+  saveSlot,
+  setActiveSlotIndex,
+} from './game/saveManager';
 import {
   LiveInvitePopup,
   MultiplayerTopBar,
@@ -55,6 +63,7 @@ import {
   clampInsideHouse,
   createInitialPlayerHouses,
 } from './game/housesData';
+import { SHOP_BY_ID } from './game/shopsData';
 import {
   addItemToBackpack,
   awardXp,
@@ -283,7 +292,34 @@ export default function App() {
     y: number;
     z: number;
     yaw: number;
-  }>({ x: -13, y: 0, z: -39.6, yaw: Math.PI / 2 - 0.04 });
+  }>(() => {
+    const loaded = loadGameFromStorage();
+    if (loaded?.playerPosition) {
+      return {
+        x: loaded.playerPosition.x,
+        y: loaded.playerPosition.y ?? 0,
+        z: loaded.playerPosition.z,
+        yaw: loaded.playerPosition.yaw ?? Math.PI / 2 - 0.04,
+      };
+    }
+    return { x: -13, y: 0, z: -39.6, yaw: Math.PI / 2 - 0.04 };
+  });
+
+  // Save & Slots System State
+  const [saveStatus, setSaveStatus] = useState<SaveButtonStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<number>(() => {
+    const loaded = loadGameFromStorage();
+    return loaded?.lastSavedAt || Date.now();
+  });
+  const [activeSlotIndex, setActiveSlotIndexState] = useState<number>(() => getActiveSlotIndex());
+  const [activeSlotName, setActiveSlotName] = useState<string>(() => {
+    const loaded = loadGameFromStorage();
+    return loaded?.slotName || `Speicherplatz ${getActiveSlotIndex()}`;
+  });
+  const [slotsModalOpen, setSlotsModalOpen] = useState<boolean>(false);
+  const isSavingRef = useRef<boolean>(false);
+  const playTimeTrackerRef = useRef<number>(0);
+  const triggerAutoSaveRef = useRef<((reason?: string) => Promise<void>) | null>(null);
 
   const [remotePlayers, setRemotePlayers] = useState<RemotePlayerPresence[]>([]);
   const remotePlayersRef = useRef<RemotePlayerPresence[]>([]);
@@ -317,21 +353,28 @@ export default function App() {
   const teleportTargetRef = useRef<{ x: number; z: number } | null>(null);
   const suspiciousPulseRef = useRef<{ at: number; severity: number; label: string } | null>(null);
 
-  const [hud, setHud] = useState<RuntimeHudSnapshot>({
-    playerX: -13,
-    playerZ: -39.6,
-    playerYaw: Math.PI / 2 - 0.04,
-    district: 'downtown',
-    pointerLocked: false,
-    cameraMode: 'third',
-    nearestInteraction: null,
-    policeAlerted: false,
-    policeState: 'patrol',
-    spottedByPolice: false,
-    suspicionLevel: 0,
-    chasingCount: 0,
-    minimapEntities: [],
-    fps: 60,
+  const [hud, setHud] = useState<RuntimeHudSnapshot>(() => {
+    const loaded = loadGameFromStorage();
+    const px = loaded?.playerPosition?.x ?? -13;
+    const pz = loaded?.playerPosition?.z ?? -39.6;
+    const pyaw = loaded?.playerPosition?.yaw ?? Math.PI / 2 - 0.04;
+    const pdist = loaded?.playerPosition?.district ?? 'downtown';
+    return {
+      playerX: px,
+      playerZ: pz,
+      playerYaw: pyaw,
+      district: pdist,
+      pointerLocked: false,
+      cameraMode: 'third',
+      nearestInteraction: null,
+      policeAlerted: false,
+      policeState: 'patrol',
+      spottedByPolice: false,
+      suspicionLevel: 0,
+      chasingCount: 0,
+      minimapEntities: [],
+      fps: 60,
+    };
   });
   const hudDistrictRef = useRef<DistrictId>('downtown');
   hudDistrictRef.current = hud.district;
@@ -347,6 +390,7 @@ export default function App() {
   const [worldMembers, setWorldMembers] = useState<WorldMemberSummary[]>([]);
   const [worldHouses, setWorldHouses] = useState<WorldHouseInstance[]>([]);
   const [activeHouseModalId, setActiveHouseModalId] = useState<string | null>(null);
+  const [activeShopModalId, setActiveShopModalId] = useState<string | null>(null);
   const [activeHouseSession, setActiveHouseSession] = useState<HouseSessionState | null>(null);
   const activeHouseSessionRef = useRef<HouseSessionState | null>(null);
   activeHouseSessionRef.current = activeHouseSession;
@@ -650,6 +694,7 @@ export default function App() {
             missionRes.completedNow.forEach((m) => {
               pushToast(`Mission erfüllt: ${m.title} (+$${m.rewardCash}, +${m.rewardXp} XP)`, 'success');
             });
+            window.setTimeout(() => triggerAutoSaveRef.current?.('Mission erfüllt'), 100);
           }
 
           const storyRes = evaluateBenzieStory(current);
@@ -662,6 +707,7 @@ export default function App() {
                 'success'
               );
             });
+            window.setTimeout(() => triggerAutoSaveRef.current?.('Story abgeschlossen'), 100);
           }
 
           const dqRes = evaluateDistrictQuests(current, hudDistrictRef.current);
@@ -674,6 +720,7 @@ export default function App() {
             unlockRes.unlockedNow.forEach((did) => {
               pushToast(`Neues Gebiet freigeschaltet: ${DISTRICTS[did].name}!`, 'success');
             });
+            window.setTimeout(() => triggerAutoSaveRef.current?.('Gebiet freigeschaltet'), 100);
           }
         }
 
@@ -813,8 +860,15 @@ export default function App() {
         return next;
       });
 
-      if (autosaveTick % 15 === 0) {
-        saveGameToStorage(gameStateRef.current);
+      playTimeTrackerRef.current += 1;
+
+      if (autosaveTick % 120 === 0) {
+        triggerAutoSaveRef.current?.('Auto-Save (2 Minuten)');
+      } else if (autosaveTick % 15 === 0) {
+        saveGameToStorage({
+          ...gameStateRef.current,
+          playTimeSec: playTimeTrackerRef.current,
+        });
       }
     }, 1000);
 
@@ -842,7 +896,17 @@ export default function App() {
         }
         return { ...prev, timeOfDay: h, day: d };
       });
+      playTimeTrackerRef.current += 1;
     }, 1000);
+    return () => window.clearInterval(interval);
+  }, [screen]);
+
+  // Periodic 2-minute auto-save in multiplayer
+  useEffect(() => {
+    if (screen !== 'playing_multiplayer') return;
+    const interval = window.setInterval(() => {
+      triggerAutoSaveRef.current?.('Multiplayer Auto-Save');
+    }, 120_000);
     return () => window.clearInterval(interval);
   }, [screen]);
 
@@ -899,6 +963,7 @@ export default function App() {
           severity: 26,
           label: 'Polizei hat deinen Straßendeal beobachtet!',
         };
+        window.setTimeout(() => triggerAutoSaveRef.current?.('Deal abgeschlossen'), 100);
         setActiveInteraction(null);
       } else {
         soundEngine.playAlert();
@@ -961,6 +1026,7 @@ export default function App() {
         };
       });
       pushToast(`Gekauft: ${qty}x ${item.name} (-$${totalCost})`, 'info');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Großhandel-Kauf'), 100);
       if (surcharge === 0 && item.category === 'raw') {
         suspiciousPulseRef.current = {
           at: performance.now(),
@@ -1001,6 +1067,7 @@ export default function App() {
         return shiftDistrictInfluence(xpRes.next, prop.district, 'player', 14).next;
       });
       pushToast(`Geschäft erworben: ${prop.name}!`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Geschäft erworben'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1201,6 +1268,7 @@ export default function App() {
       });
       pushToast(`Auftrag für ${ord.npcName} geliefert: +$${ord.offerTotal}!`, 'success');
       suspiciousPulseRef.current = { at: performance.now(), severity: 28, label: 'Polizei hat die Übergabe beobachtet!' };
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Auftrag geliefert'), 100);
       setActiveInteraction(null);
     },
     [commitState, isMultiplayer, pushToast]
@@ -1226,6 +1294,7 @@ export default function App() {
         upgrades: { ...prev.upgrades, [upgradeId]: rank + 1 },
       }));
       pushToast(`Upgrade installiert: ${upg.name} (Stufe ${rank + 1})`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Upgrade installiert'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1375,6 +1444,7 @@ export default function App() {
         `Benzies in ${DISTRICTS[districtId].name} besiegt! Dealen & Geschäfte freigeschaltet!`,
         'success'
       );
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Benzie besiegt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1382,8 +1452,177 @@ export default function App() {
   const handleBlockedByDistrict = useCallback((_districtId: DistrictId) => {}, []);
 
   // ==========================================
+  // UNIFIED PERSISTENT SAVE & SLOTS HANDLERS
+  // ==========================================
+  const buildCurrentSnapshot = useCallback((): GameState => {
+    return {
+      ...gameStateRef.current,
+      playerPosition: {
+        x: hud.playerX,
+        y: 0,
+        z: hud.playerZ,
+        yaw: hud.playerYaw,
+        district: hudDistrictRef.current,
+      },
+      playerName: currentUser?.displayName || 'Spieler',
+      playTimeSec: playTimeTrackerRef.current,
+      activeSlotIndex,
+      slotName: activeSlotName,
+      lastSavedAt: Date.now(),
+    };
+  }, [activeSlotIndex, activeSlotName, currentUser?.displayName, hud.playerX, hud.playerYaw, hud.playerZ]);
+
+  const handleManualSave = useCallback(async () => {
+    if (isSavingRef.current) return;
+    isSavingRef.current = true;
+    setSaveStatus('saving');
+
+    try {
+      const now = Date.now();
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'manual_save' });
+        setLastSavedAt(now);
+        setSaveStatus('saved');
+        soundEngine.playCash();
+        pushToast('Spielstand dauerhaft auf dem Server gespeichert!', 'success');
+        setTimeout(() => {
+          setSaveStatus('idle');
+          isSavingRef.current = false;
+        }, 2200);
+        return;
+      }
+
+      const snapshot = buildCurrentSnapshot();
+      const res = await saveSlot(activeSlotIndex, snapshot, activeSlotName);
+      if (res.ok) {
+        gameStateRef.current = snapshot;
+        setGameState(snapshot);
+        setLastSavedAt(res.meta.updatedAt);
+        setSaveStatus('saved');
+        soundEngine.playCash();
+        pushToast(`Spielstand gespeichert (${res.meta.name})!`, 'success');
+        setTimeout(() => {
+          setSaveStatus('idle');
+          isSavingRef.current = false;
+        }, 2200);
+      } else {
+        setSaveStatus('error');
+        pushToast('Speichern fehlgeschlagen – bitte erneut versuchen', 'warn');
+        setTimeout(() => {
+          setSaveStatus('idle');
+          isSavingRef.current = false;
+        }, 2600);
+      }
+    } catch {
+      setSaveStatus('error');
+      pushToast('Speichern fehlgeschlagen – bitte erneut versuchen', 'warn');
+      setTimeout(() => {
+        setSaveStatus('idle');
+        isSavingRef.current = false;
+      }, 2600);
+    }
+  }, [activeSlotIndex, activeSlotName, buildCurrentSnapshot, isMultiplayer, pushToast]);
+
+  const triggerAutoSave = useCallback(
+    async (_reason?: string) => {
+      if (isSavingRef.current) return;
+      const now = Date.now();
+      try {
+        if (isMultiplayer) {
+          multiplayerClient.sendWorldAction({ type: 'manual_save' });
+          setLastSavedAt(now);
+          return;
+        }
+        const snapshot = buildCurrentSnapshot();
+        const res = await saveSlot(activeSlotIndex, snapshot, activeSlotName);
+        if (res.ok) {
+          setLastSavedAt(res.meta.updatedAt);
+        }
+      } catch {
+        // Ignore background auto-save network errors
+      }
+    },
+    [activeSlotIndex, activeSlotName, buildCurrentSnapshot, isMultiplayer]
+  );
+
+  useEffect(() => {
+    triggerAutoSaveRef.current = triggerAutoSave;
+  }, [triggerAutoSave]);
+
+  const handleLoadSlotState = useCallback(
+    (loadedState: GameState, slotIndex: number) => {
+      setActiveHouseSession(null);
+      setActiveHouseModalId(null);
+      setActiveShopModalId(null);
+      setActivePotId(null);
+      setActiveMixerId(null);
+      setTabletOpen(false);
+      setActiveInteraction(null);
+
+      gameStateRef.current = loadedState;
+      setGameState(loadedState);
+      setActiveSlotIndexState(slotIndex);
+      setActiveSlotIndex(slotIndex);
+      setActiveSlotName(loadedState.slotName || `Speicherplatz ${slotIndex}`);
+      setLastSavedAt(loadedState.lastSavedAt || Date.now());
+      playTimeTrackerRef.current = loadedState.playTimeSec || 0;
+
+      if (loadedState.playerPosition) {
+        teleportTargetRef.current = {
+          x: loadedState.playerPosition.x,
+          z: loadedState.playerPosition.z,
+        };
+      }
+    },
+    []
+  );
+
+  // ==========================================
   // HOUSE OWNERSHIP, INTERIOR & FURNISHING HANDLERS
   // ==========================================
+  const handleBuyShopItem = useCallback(
+    (shopId: string, itemId: string, quantity: number) => {
+      if (isMultiplayer) {
+        soundEngine.playCash();
+        multiplayerClient.sendWorldAction({ type: 'buy_shop_item', shopId, itemId, quantity });
+        return;
+      }
+      const shop = SHOP_BY_ID[shopId];
+      const item = shop?.items.find((i) => i.id === itemId);
+      if (!shop || !item) return;
+      const totalCost = item.price * quantity;
+      const cur = gameStateRef.current;
+      const totalFunds = cur.bank + cur.cash;
+      if (totalFunds < totalCost) {
+        soundEngine.playAlert();
+        pushToast('Nicht genug Geld (Bank + Bargeld)!', 'warn');
+        return;
+      }
+      const space = getBackpackCapacity(cur) - getBackpackCount(cur.backpack);
+      if (space < quantity) {
+        pushToast('Rucksack ist voll!', 'warn');
+        return;
+      }
+      soundEngine.playCash();
+      commitState((prev) => {
+        let nextBank = prev.bank;
+        let nextCash = prev.cash;
+        let rem = totalCost;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+        const added = addItemToBackpack({ ...prev, bank: nextBank, cash: nextCash }, itemId, quantity);
+        return added.next;
+      });
+      pushToast(`Gekauft: ${quantity}x ${item.name} (-$${totalCost.toLocaleString('de-DE')})`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Shop-Einkauf'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
   const handleBuyHouse = useCallback(
     (houseId: string) => {
       const house = HOUSE_BY_ID[houseId];
@@ -1438,6 +1677,7 @@ export default function App() {
         return shiftDistrictInfluence(xpRes.next, house.district, 'player', 12).next;
       });
       pushToast(`Haus gekauft: ${house.name}!`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Haus gekauft'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1568,6 +1808,7 @@ export default function App() {
         return { ...prev, bank: nextBank, cash: nextCash, houses };
       });
       pushToast(`${itemDef.name} platziert (-$${itemDef.price}).`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Möbel platziert'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1609,6 +1850,7 @@ export default function App() {
         });
       }
       setPlacementTool((p) => ({ ...p, movingInstanceId: null }));
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Möbel verschoben'), 100);
     },
     [commitState, isMultiplayer]
   );
@@ -1640,6 +1882,7 @@ export default function App() {
         return { ...prev, bank: prev.bank + refund, houses };
       });
       pushToast('Möbelstück entfernt (50% Erstattung aufs Bankkonto).', 'info');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Möbel entfernt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1694,6 +1937,7 @@ export default function App() {
         return { ...nextPack, houses };
       });
       pushToast(`${ITEMS[seedId]?.name ?? 'Samen'} eingepflanzt (${growDurationSec}s)!`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Samen eingepflanzt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1738,6 +1982,7 @@ export default function App() {
         return awardXp({ ...added.next, houses }, 25).next;
       });
       pushToast(`Ernte: +${qtyAdded}x ${harvestedName} (+25 XP)!`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Ernte eingeholt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1774,6 +2019,7 @@ export default function App() {
         return awardXp(addRes.next, 45).next;
       });
       pushToast(`Mixer: +1x ${res.name} (${res.rarity}) kreiert!`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Mixer ausgeführt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -1946,8 +2192,10 @@ export default function App() {
     tabletOpen ||
     Boolean(activeInteraction) ||
     Boolean(activeHouseModalId) ||
+    Boolean(activeShopModalId) ||
     Boolean(activePotId) ||
     Boolean(activeMixerId) ||
+    slotsModalOpen ||
     chatOpen ||
     inGameFriendsOpen ||
     Boolean(tradeTarget) ||
@@ -2176,6 +2424,11 @@ export default function App() {
         onHudUpdate={setHud}
         onInteract={(target) => {
           soundEngine.playClick();
+          if (target.kind === 'shop' && target.id) {
+            if (document.pointerLockElement) document.exitPointerLock();
+            setActiveShopModalId(target.id);
+            return;
+          }
           if (target.kind === 'house' && target.id) {
             if (document.pointerLockElement) document.exitPointerLock();
             if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
@@ -2307,10 +2560,23 @@ export default function App() {
         </button>
       )}
 
-      {/* Top-Left Missions & Police Strip */}
-      {hudVisible && !activeHouseSession && (
-        <div className="pointer-events-none fixed left-4 top-4 z-20 flex max-w-[270px] flex-col gap-2">
-          {activeMission && (
+      {/* Top-Left Save Bar, Missions & Police Strip */}
+      {hudVisible && (
+        <div className="pointer-events-none fixed left-4 top-4 z-30 flex max-w-[280px] flex-col gap-2">
+          <SaveControlBar
+            status={saveStatus}
+            lastSavedAt={lastSavedAt}
+            activeSlotIndex={activeSlotIndex}
+            activeSlotName={activeSlotName}
+            isMultiplayer={isMultiplayer}
+            onSaveNow={handleManualSave}
+            onOpenSlotsModal={() => {
+              if (document.pointerLockElement) document.exitPointerLock();
+              setSlotsModalOpen(true);
+            }}
+          />
+
+          {!activeHouseSession && activeMission && (
             <div className="rounded-lg border border-white/10 bg-zinc-950/78 px-3.5 py-2.5 shadow-xl">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
                 <Compass className="h-3.5 w-3.5 text-amber-400" />
@@ -2332,53 +2598,56 @@ export default function App() {
             </div>
           )}
 
-          <div className="rounded-lg border border-white/10 bg-zinc-950/75 px-3.5 py-2.5 shadow-xl">
-            <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
-              <Info className="h-3.5 w-3.5 text-sky-400" />
-              <span>Tipps:</span>
-            </div>
-            <p className="mt-1 text-[11px] leading-snug text-zinc-200">{contextTip}</p>
-          </div>
-
-          {(gameState.wantedStars > 0 ||
-            gameState.heat > 5 ||
-            hud.policeAlerted ||
-            hud.suspicionLevel > 8 ||
-            hud.policeState !== 'patrol') && (
-            <div
-              className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold shadow-xl ${
-                hud.policeState === 'chase'
-                  ? 'border-red-500 bg-red-950/92 text-red-200'
-                  : 'border-amber-500/80 bg-zinc-950/88 text-amber-300'
-              }`}
-            >
-              <div className="flex items-center gap-1.5">
-                <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
-                <span className="flex items-center gap-0.5">
-                  {[1, 2, 3, 4, 5].map((s) => (
-                    <Star
-                      key={s}
-                      className={`h-3.5 w-3.5 ${
-                        s <= gameState.wantedStars ? 'fill-red-500 text-red-500' : 'text-zinc-700'
-                      }`}
-                    />
-                  ))}
-                </span>
-                <span className="font-mono-num ml-auto text-[11px] text-zinc-200">
-                  {Math.round(gameState.heat)}%
-                </span>
+          {!activeHouseSession && (
+            <div className="rounded-lg border border-white/10 bg-zinc-950/75 px-3.5 py-2.5 shadow-xl">
+              <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
+                <Info className="h-3.5 w-3.5 text-sky-400" />
+                <span>Tipps:</span>
               </div>
-              <div className="text-[11px] font-medium">
-                {hud.policeState === 'chase'
-                  ? hud.spottedByPolice
-                    ? `Sichtkontakt! (${hud.chasingCount} Einheiten)`
-                    : 'Verfolgung — außer Sichtweite bleiben'
-                  : hud.policeState === 'investigate'
-                    ? 'Streife untersucht Bereich'
-                    : 'Heat sinkt'}
-              </div>
+              <p className="mt-1 text-[11px] leading-snug text-zinc-200">{contextTip}</p>
             </div>
           )}
+
+          {!activeHouseSession &&
+            (gameState.wantedStars > 0 ||
+              gameState.heat > 5 ||
+              hud.policeAlerted ||
+              hud.suspicionLevel > 8 ||
+              hud.policeState !== 'patrol') && (
+              <div
+                className={`flex flex-col gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold shadow-xl ${
+                  hud.policeState === 'chase'
+                    ? 'border-red-500 bg-red-950/92 text-red-200'
+                    : 'border-amber-500/80 bg-zinc-950/88 text-amber-300'
+                }`}
+              >
+                <div className="flex items-center gap-1.5">
+                  <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
+                  <span className="flex items-center gap-0.5">
+                    {[1, 2, 3, 4, 5].map((s) => (
+                      <Star
+                        key={s}
+                        className={`h-3.5 w-3.5 ${
+                          s <= gameState.wantedStars ? 'fill-red-500 text-red-500' : 'text-zinc-700'
+                        }`}
+                      />
+                    ))}
+                  </span>
+                  <span className="font-mono-num ml-auto text-[11px] text-zinc-200">
+                    {Math.round(gameState.heat)}%
+                  </span>
+                </div>
+                <div className="text-[11px] font-medium">
+                  {hud.policeState === 'chase'
+                    ? hud.spottedByPolice
+                      ? `Sichtkontakt! (${hud.chasingCount} Einheiten)`
+                      : 'Verfolgung — außer Sichtweite bleiben'
+                    : hud.policeState === 'investigate'
+                      ? 'Streife untersucht Bereich'
+                      : 'Heat sinkt'}
+                </div>
+              </div>
+            )}
         </div>
       )}
 
@@ -2499,7 +2768,10 @@ export default function App() {
             onClick={() => {
               const target = hud.nearestInteraction!;
               soundEngine.playClick();
-              if (target.kind === 'house' && target.id) {
+              if (target.kind === 'shop' && target.id) {
+                if (document.pointerLockElement) document.exitPointerLock();
+                setActiveShopModalId(target.id);
+              } else if (target.kind === 'house' && target.id) {
                 if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
                   handleEnterOwnHouse(target.id, false);
                 } else {
@@ -2714,6 +2986,33 @@ export default function App() {
         />
       )}
 
+      {/* Save Slots Modal (Slots 1–3) */}
+      {slotsModalOpen && (
+        <SaveSlotsModal
+          currentGameState={buildCurrentSnapshot()}
+          activeSlotIndex={activeSlotIndex}
+          onClose={() => setSlotsModalOpen(false)}
+          onLoadGameState={handleLoadSlotState}
+          onSaveToSlotSuccess={(slotIdx, meta) => {
+            setActiveSlotIndexState(slotIdx);
+            setActiveSlotName(meta.name);
+            setLastSavedAt(meta.updatedAt);
+          }}
+          onNotify={pushToast}
+        />
+      )}
+
+      {/* Shop Modal */}
+      {activeShopModalId && (
+        <ShopModal
+          shopId={activeShopModalId}
+          gameState={gameState}
+          isMultiplayer={isMultiplayer}
+          onClose={() => setActiveShopModalId(null)}
+          onBuyShopItem={handleBuyShopItem}
+        />
+      )}
+
       {/* House Purchase & 3D Preview Modal */}
       {activeHouseModalId && (
         <HouseModal
@@ -2791,14 +3090,7 @@ export default function App() {
           onStartDistrictQuest={handleStartDistrictQuest}
           onDefeatDistrictBenzie={handleDefeatDistrictBenzie}
           onOpenHouseModal={(hid) => setActiveHouseModalId(hid)}
-          onManualSave={() => {
-            if (isMultiplayer) {
-              pushToast('Welt wird automatisch auf dem Server gespeichert!', 'success');
-            } else {
-              saveGameToStorage(gameStateRef.current);
-              pushToast('Spielstand lokal gespeichert!', 'success');
-            }
-          }}
+          onManualSave={handleManualSave}
           onResetSave={() => {
             if (isMultiplayer) {
               pushToast('Zurücksetzen ist nur über die Welt-Lobby für Admins verfügbar.', 'info');

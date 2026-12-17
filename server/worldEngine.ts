@@ -43,6 +43,7 @@ import {
   clampInsideHouse,
   createInitialPlayerHouses,
 } from '../src/game/housesData.ts';
+import { SHOP_BY_ID } from '../src/game/shopsData.ts';
 import type { DistrictId, GameState, PlacedFurnitureItem, PlayerHouseState, TerritoryControlState } from '../src/game/types.ts';
 import type {
   ChatMessageEntry,
@@ -1702,6 +1703,65 @@ export class WorldEngine {
         }
         playerDirty = true;
         this.callbacks.emitPresenceUpdated?.(worldId);
+        break;
+      }
+
+      case 'buy_shop_item': {
+        const shop = SHOP_BY_ID[action.shopId];
+        const itemDef = shop?.items.find((i) => i.id === action.itemId);
+        if (!shop || !itemDef) return;
+        const qty = Math.max(1, Math.min(99, Math.round(action.quantity || 1)));
+        const totalCost = itemDef.price * qty;
+        const totalFunds = gs.bank + gs.cash;
+        if (totalFunds < totalCost) {
+          this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Geld ($${totalCost.toLocaleString('de-DE')} benötigt).`, 'warn');
+          return;
+        }
+        let nextBank = gs.bank;
+        let nextCash = gs.cash;
+        let rem = totalCost;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+
+        const resolveInventoryId = itemDef.seedId || itemDef.furnitureItemId || itemDef.id;
+        const backpack = { ...gs.backpack };
+        backpack[resolveInventoryId] = (backpack[resolveInventoryId] || 0) + qty;
+
+        gs = {
+          ...gs,
+          bank: nextBank,
+          cash: nextCash,
+          backpack,
+        };
+        player.cash = gs.cash;
+        player.bank = gs.bank;
+        player.backpack = gs.backpack;
+        savePlayerWorldState(worldId, player);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `Kauf erfolgreich: ${qty}x ${itemDef.name} (-$${totalCost.toLocaleString('de-DE')})!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'manual_save': {
+        this.persistRoom(room);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          'Welt- und Spielerfortschritt dauerhaft auf dem Server gespeichert!',
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
         break;
       }
 

@@ -40,6 +40,8 @@ import {
   updateHouseExteriorRigStatus,
 } from './houseModels';
 import { getActiveScheduleSlot, isDistrictBusinessUnlocked } from './gameLogic';
+import { WORLD_SHOPS } from './shopsData';
+import { createShopExteriorGroup, ShopExteriorRig } from './shopModels';
 import { createHarborWaterMaterial, createProceduralTextures, createSkyDomeMaterial } from './materials';
 import {
   CartelSuvRig,
@@ -508,6 +510,12 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const rig = createHouseExteriorGroup(h, textures, status);
       cityWorldGroup.add(rig.group);
       houseExteriorRigs[h.id] = rig;
+    }
+
+    // 6c. Specialized Shops (Möbelshop, Gartenshop, Samen-Shop)
+    for (const shop of WORLD_SHOPS) {
+      const rig = createShopExteriorGroup(shop, textures);
+      cityWorldGroup.add(rig.group);
     }
 
     // Visible District Border Gates (barrier arm opens when adjacent districts unlock)
@@ -2496,6 +2504,22 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
                     : `Haus-Vorschau & Kauf-Info ($${h.price.toLocaleString('de-DE')})`,
               x: h.doorPos.x,
               z: h.doorPos.z,
+              distance: d,
+            };
+          }
+        }
+
+        for (const shop of WORLD_SHOPS) {
+          const d = Math.hypot(playerState.x - shop.doorPos.x, playerState.z - shop.doorPos.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = {
+              kind: 'shop',
+              id: shop.id,
+              label: shop.name,
+              sublabel: `Fachgeschäft betreten · Verkäufer: ${shop.vendorName} [E]`,
+              x: shop.doorPos.x,
+              z: shop.doorPos.z,
               distance: d,
             };
           }

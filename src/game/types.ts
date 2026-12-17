@@ -304,6 +304,7 @@ export interface InteractionTarget {
     | 'order_drop'
     | 'cartel_npc'
     | 'house'
+    | 'shop'
     | 'house_exit'
     | 'house_pot'
     | 'house_mixer';
@@ -357,6 +358,31 @@ export interface GameState {
   npcLastDealTime: Record<string, number>;
   soundEnabled: boolean;
   lastSavedAt: number;
+  playerName?: string;
+  playerPosition?: {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    district: DistrictId;
+  };
+  playTimeSec?: number;
+  activeSlotIndex?: number;
+  slotName?: string;
+}
+
+export interface SaveSlotMeta {
+  slotIndex: number;
+  name: string;
+  updatedAt: number;
+  playTimeSec: number;
+  level: number;
+  cash: number;
+  bank: number;
+  district: DistrictId;
+  unlockedDistrictsCount: number;
+  ownedHousesCount: number;
+  hasData: boolean;
 }
 
 export interface MinimapEntity {
