@@ -60,6 +60,12 @@ export const Minimap: React.FC<MinimapProps> = ({
   size = 186,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const staticCacheRef = useRef<{
+    key: string;
+    canvas: HTMLCanvasElement;
+    spanWorld: number;
+    cacheRes: number;
+  } | null>(null);
   const [zoomMode, setZoomMode] = useState<'local' | 'overview'>('local');
   const [showLegend, setShowLegend] = useState(false);
 
@@ -104,178 +110,211 @@ export const Minimap: React.FC<MinimapProps> = ({
       y: (wz - centerZ + halfView) * scale,
     });
 
-    // 1. Vibrant ocean / outer backdrop
-    ctx.fillStyle = '#0369a1';
-    ctx.fillRect(0, 0, displaySize, displaySize);
-
-    // Playable city island base
-    const cityTL = toPx(-WORLD_HALF_SIZE, -WORLD_HALF_SIZE);
-    const citySizePx = WORLD_HALF_SIZE * 2 * scale;
-    ctx.fillStyle = '#2d4438';
-    ctx.fillRect(cityTL.x, cityTL.y, citySizePx, citySizePx);
-
-    // 2. 8-District Faction / Unlock Tints + Crisp Borders
-    for (const id of DISTRICT_ORDER) {
-      const d = DISTRICTS[id];
+    // Build territory signature so static city map is only rasterized when districts/zoom/size change
+    const tcSig = DISTRICT_ORDER.map((id) => {
       const tc = territoryControl?.[id];
-      const unlocked = tc ? tc.unlocked : id === 'downtown';
-      const owner = tc?.dominantFaction ?? d.initialOwner;
-      const topLeft = toPx(d.bounds.minX, d.bounds.minZ);
-      const w = (d.bounds.maxX - d.bounds.minX) * scale;
-      const h = (d.bounds.maxZ - d.bounds.minZ) * scale;
+      return `${tc ? (tc.unlocked ? '1' : '0') : id === 'downtown' ? '1' : '0'}:${tc?.dominantFaction ?? DISTRICTS[id].initialOwner}`;
+    }).join('|');
+    const cacheKey = `${zoomMode}|${displaySize}|${dpr}|${tcSig}`;
 
-      // Skip districts completely outside viewport
-      if (topLeft.x + w < 0 || topLeft.x > displaySize || topLeft.y + h < 0 || topLeft.y > displaySize) {
-        continue;
-      }
+    let cache = staticCacheRef.current;
+    if (!cache || cache.key !== cacheKey) {
+      const spanWorld = zoomMode === 'local' ? 640 : WORLD_HALF_SIZE * 2; // 640 covers [-320..+320] for clamped local crops
+      const cacheRes = zoomMode === 'local' ? 1280 : Math.round(displaySize * dpr);
+      const offCanvas = cache && cache.cacheRes === cacheRes ? cache.canvas : document.createElement('canvas');
+      offCanvas.width = cacheRes;
+      offCanvas.height = cacheRes;
+      const cctx = offCanvas.getContext('2d');
+      if (cctx) {
+        const cHalf = spanWorld / 2;
+        const cScale = cacheRes / spanWorld;
+        const cToPx = (wx: number, wz: number) => ({
+          x: (wx + cHalf) * cScale,
+          y: (wz + cHalf) * cScale,
+        });
+        const pxMult = zoomMode === 'local' ? (210 * cScale) / displaySize : dpr;
 
-      if (unlocked) {
-        const hex = FACTIONS[owner]?.color ?? d.color;
-        ctx.fillStyle = `${hex}38`;
-        ctx.fillRect(topLeft.x, topLeft.y, w, h);
-      } else {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
-        ctx.fillRect(topLeft.x, topLeft.y, w, h);
+        // 1. Vibrant ocean / outer backdrop
+        cctx.fillStyle = '#0369a1';
+        cctx.fillRect(0, 0, cacheRes, cacheRes);
 
-        // Subtle diagonal comic hatch for locked districts
-        ctx.save();
-        ctx.beginPath();
-        ctx.rect(topLeft.x, topLeft.y, w, h);
-        ctx.clip();
-        ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
-        ctx.lineWidth = 1.5;
-        const step = 12;
-        for (let sx = topLeft.x - h; sx < topLeft.x + w + h; sx += step) {
-          ctx.beginPath();
-          ctx.moveTo(sx, topLeft.y);
-          ctx.lineTo(sx + h, topLeft.y + h);
-          ctx.stroke();
+        // Playable city island base
+        const cityTL = cToPx(-WORLD_HALF_SIZE, -WORLD_HALF_SIZE);
+        const citySizePx = WORLD_HALF_SIZE * 2 * cScale;
+        cctx.fillStyle = '#2d4438';
+        cctx.fillRect(cityTL.x, cityTL.y, citySizePx, citySizePx);
+
+        // 2. 8-District Faction / Unlock Tints + Crisp Borders
+        for (const id of DISTRICT_ORDER) {
+          const d = DISTRICTS[id];
+          const tc = territoryControl?.[id];
+          const unlocked = tc ? tc.unlocked : id === 'downtown';
+          const owner = tc?.dominantFaction ?? d.initialOwner;
+          const topLeft = cToPx(d.bounds.minX, d.bounds.minZ);
+          const w = (d.bounds.maxX - d.bounds.minX) * cScale;
+          const h = (d.bounds.maxZ - d.bounds.minZ) * cScale;
+
+          if (unlocked) {
+            const hex = FACTIONS[owner]?.color ?? d.color;
+            cctx.fillStyle = `${hex}38`;
+            cctx.fillRect(topLeft.x, topLeft.y, w, h);
+          } else {
+            cctx.fillStyle = 'rgba(15, 23, 42, 0.56)';
+            cctx.fillRect(topLeft.x, topLeft.y, w, h);
+
+            cctx.save();
+            cctx.beginPath();
+            cctx.rect(topLeft.x, topLeft.y, w, h);
+            cctx.clip();
+            cctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
+            cctx.lineWidth = 1.5 * pxMult;
+            const step = 12 * pxMult;
+            for (let sx = topLeft.x - h; sx < topLeft.x + w + h; sx += step) {
+              cctx.beginPath();
+              cctx.moveTo(sx, topLeft.y);
+              cctx.lineTo(sx + h, topLeft.y + h);
+              cctx.stroke();
+            }
+            cctx.restore();
+          }
+
+          cctx.strokeStyle = unlocked ? 'rgba(255,255,255,0.28)' : 'rgba(251, 191, 36, 0.65)';
+          cctx.lineWidth = (unlocked ? 1 : 1.5) * pxMult;
+          cctx.setLineDash(unlocked ? [] : [4 * pxMult, 3 * pxMult]);
+          cctx.strokeRect(topLeft.x, topLeft.y, w, h);
+          cctx.setLineDash([]);
         }
-        ctx.restore();
+
+        // 3. Winding River
+        cctx.save();
+        cctx.strokeStyle = '#0ea5e9';
+        cctx.lineWidth = Math.max(4 * pxMult, 12 * cScale);
+        cctx.lineCap = 'round';
+        cctx.beginPath();
+        const r0 = cToPx(280, -270);
+        const r1 = cToPx(140, -140);
+        const r2 = cToPx(0, 0);
+        const r3 = cToPx(-140, 140);
+        const r4 = cToPx(-138, 280);
+        cctx.moveTo(r0.x, r0.y);
+        cctx.quadraticCurveTo(r1.x, r1.y, r2.x, r2.y);
+        cctx.quadraticCurveTo(r3.x, r3.y, r4.x, r4.y);
+        cctx.stroke();
+        cctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
+        cctx.lineWidth = Math.max(1 * pxMult, 2.5 * cScale);
+        cctx.stroke();
+        cctx.restore();
+
+        // 4. Vorstadt Central Park & Pond
+        const parkTl = cToPx(-212, -126);
+        cctx.fillStyle = '#22c55e88';
+        cctx.strokeStyle = '#15803d';
+        cctx.lineWidth = pxMult;
+        cctx.fillRect(parkTl.x, parkTl.y, 44 * cScale, 44 * cScale);
+        cctx.strokeRect(parkTl.x, parkTl.y, 44 * cScale, 44 * cScale);
+
+        const pondP = cToPx(-190, -104);
+        cctx.fillStyle = '#38bdf8';
+        cctx.beginPath();
+        cctx.arc(pondP.x, pondP.y, Math.max(2.5 * pxMult, 10 * cScale), 0, Math.PI * 2);
+        cctx.fill();
+        cctx.strokeStyle = '#e0f2fe';
+        cctx.lineWidth = 0.8 * pxMult;
+        cctx.stroke();
+
+        // 5. Road Grid — Pass A: Dark Comic Casing Outline
+        cctx.fillStyle = '#0f172a';
+        for (const r of ROADS) {
+          const rw = Math.max(3 * pxMult, r.w * cScale);
+          const rd = Math.max(3 * pxMult, r.d * cScale);
+          const tl = cToPx(r.x - r.w / 2, r.z - r.d / 2);
+          cctx.fillRect(tl.x - 1.2 * pxMult, tl.y - 1.2 * pxMult, rw + 2.4 * pxMult, rd + 2.4 * pxMult);
+        }
+        for (const [rx, rz, outerR] of ROUNDABOUT_MARKERS) {
+          const rp = cToPx(rx, rz);
+          cctx.beginPath();
+          cctx.arc(rp.x, rp.y, Math.max(4.4 * pxMult, outerR * cScale) + 1.2 * pxMult, 0, Math.PI * 2);
+          cctx.fill();
+        }
+
+        // Pass B: Clean Light Slate Asphalt Surface
+        cctx.fillStyle = '#64748b';
+        for (const r of ROADS) {
+          const rw = Math.max(3 * pxMult, r.w * cScale);
+          const rd = Math.max(3 * pxMult, r.d * cScale);
+          const tl = cToPx(r.x - r.w / 2, r.z - r.d / 2);
+          cctx.fillRect(tl.x, tl.y, rw, rd);
+        }
+
+        // Pass C: Subtle Dashed Centerlines
+        cctx.save();
+        cctx.strokeStyle = 'rgba(254, 240, 138, 0.55)';
+        cctx.lineWidth = (zoomMode === 'local' ? 1.1 : 0.65) * pxMult;
+        cctx.setLineDash(
+          zoomMode === 'local' ? [5 * pxMult, 5 * pxMult] : [3 * pxMult, 4 * pxMult]
+        );
+        for (const r of ROADS) {
+          const isHoriz = r.w >= r.d;
+          const pStart = isHoriz ? cToPx(r.x - r.w / 2 + 2, r.z) : cToPx(r.x, r.z - r.d / 2 + 2);
+          const pEnd = isHoriz ? cToPx(r.x + r.w / 2 - 2, r.z) : cToPx(r.x, r.z + r.d / 2 - 2);
+          cctx.beginPath();
+          cctx.moveTo(pStart.x, pStart.y);
+          cctx.lineTo(pEnd.x, pEnd.y);
+          cctx.stroke();
+        }
+        cctx.restore();
+
+        // Roundabouts
+        for (const [rx, rz, outerR, innerR, col] of ROUNDABOUT_MARKERS) {
+          const rp = cToPx(rx, rz);
+          cctx.fillStyle = '#64748b';
+          cctx.beginPath();
+          cctx.arc(rp.x, rp.y, Math.max(4.0 * pxMult, outerR * cScale), 0, Math.PI * 2);
+          cctx.fill();
+          cctx.fillStyle = col;
+          cctx.strokeStyle = '#0f172a';
+          cctx.lineWidth = pxMult;
+          cctx.beginPath();
+          cctx.arc(rp.x, rp.y, Math.max(2.0 * pxMult, innerR * cScale), 0, Math.PI * 2);
+          cctx.fill();
+          cctx.stroke();
+        }
+
+        // 6. High-Contrast Comic Building Footprints
+        for (const b of ALL_BUILDINGS) {
+          const bw = Math.max(2 * pxMult, b.w * cScale);
+          const bd = Math.max(2 * pxMult, b.d * cScale);
+          const btl = cToPx(b.x - b.w / 2, b.z - b.d / 2);
+
+          cctx.fillStyle = b.isBenzieHq
+            ? '#991b1b'
+            : b.isOwnedProperty
+              ? '#0f766e'
+              : '#334155';
+          cctx.fillRect(btl.x, btl.y, bw, bd);
+          cctx.strokeStyle = '#09090b';
+          cctx.lineWidth = (zoomMode === 'local' ? 1.1 : 0.6) * pxMult;
+          cctx.strokeRect(btl.x, btl.y, bw, bd);
+        }
       }
 
-      ctx.strokeStyle = unlocked ? 'rgba(255,255,255,0.28)' : 'rgba(251, 191, 36, 0.65)';
-      ctx.lineWidth = unlocked ? 1 : 1.5;
-      ctx.setLineDash(unlocked ? [] : [4, 3]);
-      ctx.strokeRect(topLeft.x, topLeft.y, w, h);
-      ctx.setLineDash([]);
+      cache = { key: cacheKey, canvas: offCanvas, spanWorld, cacheRes };
+      staticCacheRef.current = cache;
     }
 
-    // 3. Winding River
-    ctx.save();
-    ctx.strokeStyle = '#0ea5e9';
-    ctx.lineWidth = Math.max(4, 12 * scale);
-    ctx.lineCap = 'round';
-    ctx.beginPath();
-    const r0 = toPx(280, -270);
-    const r1 = toPx(140, -140);
-    const r2 = toPx(0, 0);
-    const r3 = toPx(-140, 140);
-    const r4 = toPx(-138, 280);
-    ctx.moveTo(r0.x, r0.y);
-    ctx.quadraticCurveTo(r1.x, r1.y, r2.x, r2.y);
-    ctx.quadraticCurveTo(r3.x, r3.y, r4.x, r4.y);
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
-    ctx.lineWidth = Math.max(1, 2.5 * scale);
-    ctx.stroke();
-    ctx.restore();
-
-    // 4. Vorstadt Central Park & Pond
-    const parkTl = toPx(-212, -126);
-    ctx.fillStyle = '#22c55e88';
-    ctx.strokeStyle = '#15803d';
-    ctx.lineWidth = 1;
-    ctx.fillRect(parkTl.x, parkTl.y, 44 * scale, 44 * scale);
-    ctx.strokeRect(parkTl.x, parkTl.y, 44 * scale, 44 * scale);
-
-    const pondP = toPx(-190, -104);
-    ctx.fillStyle = '#38bdf8';
-    ctx.beginPath();
-    ctx.arc(pondP.x, pondP.y, Math.max(2.5, 10 * scale), 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#e0f2fe';
-    ctx.lineWidth = 0.8;
-    ctx.stroke();
-
-    // 5. Road Grid — Pass A: Dark Comic Casing Outline
-    ctx.fillStyle = '#0f172a';
-    for (const r of ROADS) {
-      const rw = Math.max(3, r.w * scale);
-      const rd = Math.max(3, r.d * scale);
-      const tl = toPx(r.x - r.w / 2, r.z - r.d / 2);
-      if (tl.x + rw + 2 < 0 || tl.x - 2 > displaySize || tl.y + rd + 2 < 0 || tl.y - 2 > displaySize) continue;
-      ctx.fillRect(tl.x - 1.2, tl.y - 1.2, rw + 2.4, rd + 2.4);
-    }
-    for (const [rx, rz, outerR] of ROUNDABOUT_MARKERS) {
-      const rp = toPx(rx, rz);
-      ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(4.4, outerR * scale) + 1.2, 0, Math.PI * 2);
-      ctx.fill();
+    // Blit cached static city background in one drawImage call
+    if (zoomMode === 'overview') {
+      ctx.drawImage(cache.canvas, 0, 0, cache.cacheRes, cache.cacheRes, 0, 0, displaySize, displaySize);
+    } else {
+      const cHalf = cache.spanWorld / 2;
+      const cScale = cache.cacheRes / cache.spanWorld;
+      const sx = (centerX - halfView + cHalf) * cScale;
+      const sy = (centerZ - halfView + cHalf) * cScale;
+      const sw = viewSpanWorld * cScale;
+      ctx.drawImage(cache.canvas, sx, sy, sw, sw, 0, 0, displaySize, displaySize);
     }
 
-    // Pass B: Clean Light Slate Asphalt Surface
-    ctx.fillStyle = '#64748b';
-    for (const r of ROADS) {
-      const rw = Math.max(3, r.w * scale);
-      const rd = Math.max(3, r.d * scale);
-      const tl = toPx(r.x - r.w / 2, r.z - r.d / 2);
-      if (tl.x + rw < 0 || tl.x > displaySize || tl.y + rd < 0 || tl.y > displaySize) continue;
-      ctx.fillRect(tl.x, tl.y, rw, rd);
-    }
-
-    // Pass C: Subtle Dashed Centerlines (clear street orientation in local mode)
-    ctx.save();
-    ctx.strokeStyle = 'rgba(254, 240, 138, 0.55)';
-    ctx.lineWidth = zoomMode === 'local' ? 1.1 : 0.65;
-    ctx.setLineDash(zoomMode === 'local' ? [5, 5] : [3, 4]);
-    for (const r of ROADS) {
-      const isHoriz = r.w >= r.d;
-      const pStart = isHoriz ? toPx(r.x - r.w / 2 + 2, r.z) : toPx(r.x, r.z - r.d / 2 + 2);
-      const pEnd = isHoriz ? toPx(r.x + r.w / 2 - 2, r.z) : toPx(r.x, r.z + r.d / 2 - 2);
-      ctx.beginPath();
-      ctx.moveTo(pStart.x, pStart.y);
-      ctx.lineTo(pEnd.x, pEnd.y);
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Roundabouts (Kreisverkehre with elevated non-drivable center islands)
-    for (const [rx, rz, outerR, innerR, col] of ROUNDABOUT_MARKERS) {
-      const rp = toPx(rx, rz);
-      if (rp.x < -16 || rp.x > displaySize + 16 || rp.y < -16 || rp.y > displaySize + 16) continue;
-      ctx.fillStyle = '#64748b';
-      ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(4.0, outerR * scale), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = col;
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(2.0, innerR * scale), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    }
-
-    // 6. High-Contrast Comic Building Footprints
-    for (const b of ALL_BUILDINGS) {
-      const bw = Math.max(2, b.w * scale);
-      const bd = Math.max(2, b.d * scale);
-      const btl = toPx(b.x - b.w / 2, b.z - b.d / 2);
-      if (btl.x + bw < 0 || btl.x > displaySize || btl.y + bd < 0 || btl.y > displaySize) continue;
-
-      ctx.fillStyle = b.isBenzieHq
-        ? '#991b1b'
-        : b.isOwnedProperty
-          ? '#0f766e'
-          : '#334155';
-      ctx.fillRect(btl.x, btl.y, bw, bd);
-      ctx.strokeStyle = '#09090b';
-      ctx.lineWidth = zoomMode === 'local' ? 1.1 : 0.6;
-      ctx.strokeRect(btl.x, btl.y, bw, bd);
-    }
-
-    // 7. Subtle District Labels (super readable in overview & corners)
+    // 7. Subtle District Labels (only 8 iterations, crisp at current canvas resolution)
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';

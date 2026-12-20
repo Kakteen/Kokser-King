@@ -66,7 +66,7 @@ export const SaveControlBar: React.FC<SaveControlBarProps> = ({
           onClick={handleClickSave}
           disabled={status === 'saving'}
           title="Spielstand manuell speichern (Auto-Save ist ebenfalls alle 2 Minuten aktiv)"
-          className={`group relative flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl backdrop-blur-md transition-all duration-200 active:scale-95 ${
+          className={`group relative flex items-center gap-2 rounded-xl border px-3.5 py-2 text-xs font-bold shadow-2xl transition-all duration-200 active:scale-95 ${
             animatingClick ? 'scale-95 ring-2 ring-emerald-400' : ''
           } ${
             status === 'saved'
@@ -105,7 +105,7 @@ export const SaveControlBar: React.FC<SaveControlBarProps> = ({
             type="button"
             onClick={onOpenSlotsModal}
             title="Speicherplätze 1–3 verwalten, laden & umbenennen"
-            className="flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-950/85 px-3 py-2 text-xs font-semibold text-zinc-300 shadow-xl backdrop-blur-md transition-colors hover:border-zinc-500 hover:bg-zinc-900 hover:text-white"
+            className="flex items-center gap-1.5 rounded-xl border border-zinc-700/80 bg-zinc-950/92 px-3 py-2 text-xs font-semibold text-zinc-300 shadow-xl transition-colors hover:border-zinc-500 hover:bg-zinc-900 hover:text-white"
           >
             <Layers className="h-3.5 w-3.5 text-sky-400" />
             <span className="hidden sm:inline">Slot {activeSlotIndex}:</span>
@@ -114,12 +114,9 @@ export const SaveControlBar: React.FC<SaveControlBarProps> = ({
         )}
       </div>
 
-      {/* Info strip showing when last saved and auto-save pulse */}
-      <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-950/75 px-2.5 py-1 text-[11px] font-medium text-zinc-300 shadow-lg backdrop-blur-sm">
-        <span className="relative flex h-2 w-2">
-          <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-          <span className="relative inline-flex h-2 w-2 rounded-full bg-emerald-500" />
-        </span>
+      {/* Info strip showing when last saved */}
+      <div className="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-950/90 px-2.5 py-1 text-[11px] font-medium text-zinc-300 shadow-lg">
+        <span className="inline-flex h-2 w-2 rounded-full bg-emerald-500" />
         <span className="flex items-center gap-1 text-zinc-400">
           <Clock className="h-3 w-3 text-zinc-500" />
           Zuletzt gespeichert:

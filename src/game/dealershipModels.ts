@@ -8,6 +8,7 @@ import {
   type VehicleModelType,
 } from './vehiclesData';
 import { createCharacterRig, createNameplateSprite, type CharacterRig } from './models';
+import { mergeStaticGroupByMaterial } from './meshOptimizer';
 
 export interface DetailedVehicleRig {
   group: THREE.Group;
@@ -357,10 +358,13 @@ export function createDetailedVehicleRig(
         transparent: true,
         depthWrite: false,
         opacity: 0.56,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
       })
     );
     shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.025;
+    shadow.position.y = 0.044;
     group.add(shadow);
   }
 
@@ -767,6 +771,18 @@ export function createDealershipBuildingGroup(
       baseYaw: item.pedestalOffset.yaw,
     });
   }
+
+  const skipDynamic = new Set<THREE.Object3D>([
+    salespersonRig.group,
+    doorBeacon,
+    counterBeacon,
+    signBoard,
+  ]);
+  for (const sc of showroomCars) {
+    skipDynamic.add(sc.pivot);
+    skipDynamic.add(sc.ring);
+  }
+  mergeStaticGroupByMaterial(group, skipDynamic);
 
   return { group, showroomCars, salespersonRig, doorBeacon, counterBeacon };
 }

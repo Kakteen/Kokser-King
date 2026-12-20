@@ -23,6 +23,7 @@ import {
   buildingHash,
   getArchMaterials,
 } from './architectureKit';
+import { mergeStaticGroupByMaterial } from './meshOptimizer';
 
 let _sharedComicGrad: THREE.DataTexture | null = null;
 function getComicGrad(): THREE.DataTexture {
@@ -86,10 +87,13 @@ export function createCharacterRig(opts: {
     transparent: true,
     depthWrite: false,
     opacity: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   const shadowPlane = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), shadowMat);
   shadowPlane.rotation.x = -Math.PI / 2;
-  shadowPlane.position.y = 0.02;
+  shadowPlane.position.y = 0.044;
   group.add(shadowPlane);
 
   const legMat = new THREE.MeshStandardMaterial({
@@ -270,7 +274,7 @@ export function createCharacterRig(opts: {
   });
   const markerRing = new THREE.Mesh(new THREE.RingGeometry(0.58, 0.72, 24), ringMat);
   markerRing.rotation.x = -Math.PI / 2;
-  markerRing.position.y = 0.03;
+  markerRing.position.y = 0.056;
   group.add(markerRing);
 
   let visionCone: THREE.Mesh | undefined;
@@ -284,11 +288,12 @@ export function createCharacterRig(opts: {
       side: THREE.DoubleSide,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     visionCone = new THREE.Mesh(coneGeo, coneMat);
     visionCone.rotation.x = -Math.PI / 2;
-    visionCone.position.y = 0.045;
+    visionCone.position.y = 0.052;
     group.add(visionCone);
   }
 
@@ -309,23 +314,29 @@ export function createPoliceCarRig(contactShadowTex: THREE.Texture): PoliceCarRi
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(3.1, 5.2),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.55 })
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.044;
   group.add(shadow);
 
-  const darkMetal = new THREE.MeshPhysicalMaterial({
+  const darkMetal = new THREE.MeshStandardMaterial({
     color: '#0f172a',
-    roughness: 0.18,
+    roughness: 0.16,
     metalness: 0.68,
-    clearcoat: 0.9,
   });
-  const whitePaint = new THREE.MeshPhysicalMaterial({
+  const whitePaint = new THREE.MeshStandardMaterial({
     color: '#f8fafc',
-    roughness: 0.18,
-    metalness: 0.28,
-    clearcoat: 0.92,
+    roughness: 0.16,
+    metalness: 0.32,
   });
   const glassMat = new THREE.MeshStandardMaterial({
     color: '#1e293b',
@@ -430,11 +441,12 @@ export function createPoliceCarRig(contactShadowTex: THREE.Texture): PoliceCarRi
     side: THREE.DoubleSide,
     depthWrite: false,
     polygonOffset: true,
-    polygonOffsetFactor: -1,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   const visionCone = new THREE.Mesh(coneGeo, coneMat);
   visionCone.rotation.x = -Math.PI / 2;
-  visionCone.position.set(0, 0.05, 1.5);
+  visionCone.position.set(0, 0.052, 1.5);
   group.add(visionCone);
 
   return {
@@ -460,18 +472,24 @@ export function createParkedSedan(
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(3.0, 5.0),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.55 })
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.044;
   group.add(shadow);
 
-  const paintMat = new THREE.MeshPhysicalMaterial({
+  const paintMat = new THREE.MeshStandardMaterial({
     color: paintColor,
-    roughness: 0.18,
+    roughness: 0.16,
     metalness: 0.55,
-    clearcoat: 0.92,
-    clearcoatRoughness: 0.1,
   });
   const glassMat = new THREE.MeshStandardMaterial({
     color: '#0f172a',
@@ -539,23 +557,29 @@ export function createCartelSuvRig(contactShadowTex: THREE.Texture): CartelSuvRi
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(3.4, 5.6),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.62 })
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.62,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.044;
   group.add(shadow);
 
-  const obsidianMat = new THREE.MeshPhysicalMaterial({
+  const obsidianMat = new THREE.MeshStandardMaterial({
     color: '#111115',
     roughness: 0.16,
-    metalness: 0.75,
-    clearcoat: 0.95,
+    metalness: 0.72,
   });
-  const crimsonMat = new THREE.MeshPhysicalMaterial({
+  const crimsonMat = new THREE.MeshStandardMaterial({
     color: '#991b1b',
-    roughness: 0.2,
+    roughness: 0.18,
     metalness: 0.45,
-    clearcoat: 0.9,
   });
   const goldMat = new THREE.MeshStandardMaterial({ color: '#facc15', roughness: 0.25, metalness: 0.92 });
   const glassMat = new THREE.MeshStandardMaterial({ color: '#09090b', roughness: 0.08, metalness: 0.9 });
@@ -1145,11 +1169,10 @@ export function createBuildingGroup(
 
     const poolWater = new THREE.Mesh(
       new THREE.PlaneGeometry(poolW, poolD),
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: '#06b6d4',
-        roughness: 0.08,
+        roughness: 0.1,
         metalness: 0.15,
-        clearcoat: 1.0,
         emissive: '#0284c7',
         emissiveIntensity: 0.35,
       })
@@ -1675,6 +1698,9 @@ export function createBuildingGroup(
     group.add(storefront);
   }
 
+  mergeStaticGroupByMaterial(group, new Set([detailGroup]));
+  mergeStaticGroupByMaterial(detailGroup);
+
   return { group, neonMeshes, detailGroup };
 }
 
@@ -1736,10 +1762,14 @@ export function createDistrictGate(
     transparent: true,
     opacity: 0.65,
     side: THREE.DoubleSide,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   const roadLine = new THREE.Mesh(new THREE.PlaneGeometry(10.5, 0.42), roadLineMat);
   roadLine.rotation.x = -Math.PI / 2;
-  roadLine.position.y = 0.05;
+  roadLine.position.y = 0.052;
   group.add(roadLine);
 
   return { group, armGroup, statusStripMat, roadLineMat };
@@ -1802,6 +1832,8 @@ export function createWaterTower(x: number, z: number, waterTowerTex: THREE.Text
   addInkOutline(coneRoof, 28);
   group.add(coneRoof);
 
+  mergeStaticGroupByMaterial(group);
+
   return group;
 }
 
@@ -1821,12 +1853,20 @@ export function createMountainRing(): THREE.Group {
     gradientMap: grad,
   });
 
-  const peakCount = 30;
+  const peakCount = 40;
   for (let i = 0; i < peakCount; i++) {
     const angle = (i / peakCount) * Math.PI * 2;
-    const dist = 365 + (i % 3) * 34;
-    const height = 56 + ((i * 23) % 48);
-    const radius = 46 + ((i * 13) % 24);
+    const sinA = Math.sin(angle);
+    const cosA = Math.cos(angle);
+    // Harbor and open ocean are on the South (sinA > 0) and West (cosA < 0) sides.
+    // Skip mountains on the harbor side to keep open ocean horizon view.
+    if (sinA > -0.25 || cosA < 0.25) {
+      continue;
+    }
+
+    const dist = 385 + (i % 3) * 38;
+    const height = 58 + ((i * 23) % 48);
+    const radius = 48 + ((i * 13) % 24);
     const peak = new THREE.Mesh(
       new THREE.ConeGeometry(radius, height, 6),
       i % 2 === 0 ? mountainMat : farMountainMat
@@ -1850,6 +1890,7 @@ export function createMountainRing(): THREE.Group {
       group.add(cap);
     }
   }
+  mergeStaticGroupByMaterial(group);
   return group;
 }
 
@@ -1864,12 +1905,10 @@ export function createStreetBench(x: number, z: number, rotY = 0): THREE.Group {
 
   const seat = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.1, 0.55), woodMat);
   seat.position.y = 0.48;
-  seat.castShadow = true;
   addInkOutline(seat, 26);
   const backrest = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.42, 0.09), woodMat);
   backrest.position.set(0, 0.76, -0.24);
   backrest.rotation.x = -0.15;
-  backrest.castShadow = true;
   addInkOutline(backrest, 26);
   group.add(seat, backrest);
 
@@ -1891,7 +1930,6 @@ export function createTrashCan(x: number, z: number): THREE.Group {
     new THREE.MeshToonMaterial({ color: '#16a34a', gradientMap: grad })
   );
   body.position.y = 0.48;
-  body.castShadow = true;
   addInkOutline(body, 28);
   group.add(body);
 
@@ -2192,17 +2230,24 @@ export function createDriveableVehicleRig(
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(3.2, 5.4),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.6 })
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.6,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.044;
   group.add(shadow);
 
-  const paintMat = new THREE.MeshPhysicalMaterial({
+  const paintMat = new THREE.MeshStandardMaterial({
     color: paintColor,
-    roughness: 0.2,
-    metalness: 0.6,
-    clearcoat: 0.9,
+    roughness: 0.16,
+    metalness: 0.58,
   });
   const glassMat = new THREE.MeshStandardMaterial({
     color: '#09090b',
@@ -2405,29 +2450,37 @@ export function createRoundabout(
   const group = new THREE.Group();
   group.position.set(x, 0, z);
 
-  // 1. Approach Road Flared Asphalt Aprons (y = 0.028) seamlessly linking 9m streets to circle
+  // 1. Approach Road Flared Asphalt Aprons (y = 0.03, non-overlapping circular arc join)
   const flareMat = new THREE.MeshStandardMaterial({
-    color: '#2d3340',
-    roughness: 0.42,
-    metalness: 0.14,
+    map: textures.plainAsphalt,
+    roughness: 0.34,
+    metalness: 0.15,
     polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const armAngles = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+  const armEnd = roadOuterRadius + 4.4;
+  const flareAlpha = 0.39;
   const armFlareShape = new THREE.Shape();
-  armFlareShape.moveTo(roadOuterRadius - 1.8, -5.6);
-  armFlareShape.lineTo(roadOuterRadius + 4.6, -4.5);
-  armFlareShape.lineTo(roadOuterRadius + 4.6, 4.5);
-  armFlareShape.lineTo(roadOuterRadius - 1.8, 5.6);
+  armFlareShape.absarc(0, 0, roadOuterRadius, flareAlpha, -flareAlpha, true);
+  armFlareShape.lineTo(armEnd, -4.5);
+  armFlareShape.lineTo(armEnd, 4.5);
   armFlareShape.closePath();
-  const armFlareGeo = new THREE.ShapeGeometry(armFlareShape);
+  const armFlareGeo = new THREE.ShapeGeometry(armFlareShape, 10);
   armFlareGeo.rotateX(-Math.PI / 2);
+  const flareUv = armFlareGeo.attributes.uv;
+  if (flareUv) {
+    for (let i = 0; i < flareUv.count; i++) {
+      flareUv.setXY(i, flareUv.getX(i) * 0.08, flareUv.getY(i) * 0.08);
+    }
+    flareUv.needsUpdate = true;
+  }
 
   for (const ang of armAngles) {
     const flare = new THREE.Mesh(armFlareGeo, flareMat);
     flare.rotation.y = ang;
-    flare.position.y = 0.028;
+    flare.position.y = 0.03;
     flare.receiveShadow = true;
     group.add(flare);
   }
@@ -2435,15 +2488,15 @@ export function createRoundabout(
   // 2. Circular Roundabout Asphalt Ring with baked CCW markings, edge lines & yield guides
   const rbRoadMat = new THREE.MeshStandardMaterial({
     map: textures.roundaboutAsphalt,
-    roughness: 0.36,
-    metalness: 0.14,
+    roughness: 0.34,
+    metalness: 0.15,
     polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const roadDisk = new THREE.Mesh(new THREE.CircleGeometry(roadOuterRadius, 64), rbRoadMat);
   roadDisk.rotation.x = -Math.PI / 2;
-  roadDisk.position.y = 0.032;
+  roadDisk.position.y = 0.03;
   roadDisk.receiveShadow = true;
   group.add(roadDisk);
 
@@ -2494,6 +2547,7 @@ export function createRoundabout(
     depthWrite: false,
     polygonOffset: true,
     polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
   });
   const postMetalMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.82 });
   const rbSignMat = new THREE.MeshStandardMaterial({
@@ -2549,7 +2603,7 @@ export function createRoundabout(
     for (const laneZ of [-2.55, 2.55]) {
       const cw = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 3.6), cwMat);
       cw.rotation.x = -Math.PI / 2;
-      cw.position.set(splitterCenterDist, 0.036, laneZ);
+      cw.position.set(splitterCenterDist, 0.048, laneZ);
       armGroup.add(cw);
     }
 
@@ -2733,6 +2787,8 @@ export function createRoundabout(
     group.add(trunk, foliage);
   }
 
+  mergeStaticGroupByMaterial(group);
+
   return group;
 }
 
@@ -2790,6 +2846,8 @@ export function createBusStop(x: number, z: number, rotY: number): THREE.Group {
   mapMesh.position.set(1.4, 1.45, -0.55);
   group.add(mapMesh);
 
+  mergeStaticGroupByMaterial(group);
+
   return group;
 }
 
@@ -2803,7 +2861,6 @@ export function createFireHydrant(x: number, z: number): THREE.Group {
 
   const body = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 0.78, 10), redMat);
   body.position.y = 0.39;
-  body.castShadow = true;
   addInkOutline(body, 28);
   group.add(body);
 
@@ -2861,7 +2918,6 @@ export function createTrafficSign(
   const poleMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.85 });
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.7, 8), poleMat);
   pole.position.y = 1.35;
-  pole.castShadow = true;
   group.add(pole);
 
   // Sign face from trafficSigns texture atlas
@@ -2895,11 +2951,12 @@ export function createManhole(x: number, z: number, textures: ProceduralTextures
       metalness: 0.45,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
     })
   );
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.set(x, 0.032, z);
+  mesh.position.set(x, 0.044, z);
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -3037,6 +3094,8 @@ export function createDiverseTrees(
     group.add(treeGroup);
   }
 
+  mergeStaticGroupByMaterial(group);
+
   return group;
 }
 
@@ -3060,10 +3119,18 @@ export function createTrafficCarRig(
 
   const shadow = new THREE.Mesh(
     new THREE.PlaneGeometry(3.0, model === 'van' ? 5.2 : 4.6),
-    new THREE.MeshBasicMaterial({ map: contactShadowTex, transparent: true, depthWrite: false, opacity: 0.48 })
+    new THREE.MeshBasicMaterial({
+      map: contactShadowTex,
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.48,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    })
   );
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.044;
   group.add(shadow);
 
   const paintMat = new THREE.MeshToonMaterial({ color: paintColor, gradientMap: grad });
@@ -3312,6 +3379,8 @@ export function createMarketStall(
     addInkOutline(crate, 26);
     group.add(crate);
   }
+
+  mergeStaticGroupByMaterial(group);
 
   return group;
 }

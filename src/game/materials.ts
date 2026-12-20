@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 export interface ProceduralTextures {
   asphalt: THREE.CanvasTexture;
+  plainAsphalt: THREE.CanvasTexture;
   crosswalk: THREE.CanvasTexture;
   sidewalk: THREE.CanvasTexture;
   brick: THREE.CanvasTexture;
@@ -251,6 +252,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     asphCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(11,11,18,0.12)';
     asphCtx.fillRect(x, y, 4, 4);
   }
+  // 1a. Plain Asphalt (for intersections & roundabout aprons without yellow dashes)
+  const [plainAsphCanvas, plainAsphCtx] = makeCanvas(256, 256);
+  plainAsphCtx.drawImage(asphCanvas, 0, 0);
+  const plainAsphalt = finalizeTexture(plainAsphCanvas, aniso, 1, 1, true);
+
   // Crisp outer ink curbs & white lane edges
   asphCtx.fillStyle = '#0b0b12';
   asphCtx.fillRect(0, 0, 8, 256);
@@ -265,7 +271,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     asphCtx.fillStyle = '#facc15';
     asphCtx.fillRect(122, dy, 12, 86);
   }
-  const asphalt = finalizeTexture(asphCanvas, aniso, 1, 16, true);
+  const asphalt = finalizeTexture(asphCanvas, aniso, 1, 1, true);
 
   // 1b. Crisp White Zebra Crosswalk with Black Ink Outline
   const [cwCanvas, cwCtx] = makeCanvas(256, 128);
@@ -1048,6 +1054,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   return {
     asphalt,
+    plainAsphalt,
     crosswalk,
     sidewalk,
     brick,
@@ -1169,18 +1176,16 @@ export function createSkyDomeMaterial(): {
 }
 
 export function createHarborWaterMaterial(): {
-  material: THREE.MeshPhysicalMaterial;
+  material: THREE.MeshStandardMaterial;
   uniforms: { uTime: { value: number } };
 } {
   const uniforms = { uTime: { value: 0 } };
-  const material = new THREE.MeshPhysicalMaterial({
+  const material = new THREE.MeshStandardMaterial({
     color: new THREE.Color('#0284c7'),
     emissive: new THREE.Color('#0369a1'),
     emissiveIntensity: 0.18,
-    roughness: 0.18,
-    metalness: 0.08,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.15,
+    roughness: 0.16,
+    metalness: 0.15,
   });
 
   material.onBeforeCompile = (shader) => {

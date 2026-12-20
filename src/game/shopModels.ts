@@ -9,6 +9,7 @@ import {
   add3DWindow,
   getArchMaterials,
 } from './architectureKit';
+import { mergeStaticGroupByMaterial } from './meshOptimizer';
 
 export interface ShopExteriorRig {
   group: THREE.Group;
@@ -330,10 +331,19 @@ export function createShopExteriorGroup(shop: ShopDef, textures: ProceduralTextu
   // Door interaction ring on floor / entrance
   const doorRing = new THREE.Mesh(
     new THREE.RingGeometry(0.7, 1.0, 24),
-    new THREE.MeshBasicMaterial({ color: shop.accentColor, side: THREE.DoubleSide })
+    new THREE.MeshBasicMaterial({
+      color: shop.accentColor,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
+    })
   );
   doorRing.rotation.x = -Math.PI / 2;
-  doorRing.position.set(shop.doorPos.x - shop.pos.x, 0.05, shop.doorPos.z - shop.pos.z);
+  doorRing.position.set(shop.doorPos.x - shop.pos.x, 0.058, shop.doorPos.z - shop.pos.z);
   group.add(doorRing);
 
   // Sign in front yard
@@ -354,6 +364,9 @@ export function createShopExteriorGroup(shop: ShopDef, textures: ProceduralTextu
   signMesh.castShadow = true;
   addInkOutline(signMesh, 24);
   signGroup.add(signMesh);
+
+  mergeStaticGroupByMaterial(archGroup, new Set<THREE.Object3D>([detailGroup, signGroup]));
+  mergeStaticGroupByMaterial(detailGroup);
 
   return { group, signMesh, doorRing, glowMeshes, detailGroup };
 }

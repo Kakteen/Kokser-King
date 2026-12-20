@@ -22,6 +22,7 @@ import {
   add3DYardProps,
   getArchMaterials,
 } from './architectureKit';
+import { mergeStaticGroupByMaterial } from './meshOptimizer';
 import type { PlacedFurniturePlant } from './types';
 
 export interface HouseExteriorRig {
@@ -1117,11 +1118,10 @@ export function createHouseExteriorGroup(
     archGroup.add(deck);
     const pool = new THREE.Mesh(
       new THREE.BoxGeometry(5.6, 0.22, 9.2),
-      new THREE.MeshPhysicalMaterial({
+      new THREE.MeshStandardMaterial({
         color: '#06b6d4',
-        roughness: 0.08,
-        metalness: 0.1,
-        clearcoat: 1.0,
+        roughness: 0.1,
+        metalness: 0.15,
         emissive: '#0284c7',
         emissiveIntensity: 0.42,
       })
@@ -1203,10 +1203,14 @@ export function createHouseExteriorGroup(
       transparent: true,
       opacity: 0.85,
       side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -5,
+      polygonOffsetUnits: -5,
     })
   );
   doorRing.rotation.x = -Math.PI / 2;
-  doorRing.position.set(house.doorPos.x, 0.05, house.doorPos.z);
+  doorRing.position.set(house.doorPos.x, 0.058, house.doorPos.z);
   group.add(doorRing);
 
   // 3D "ZU VERKAUFEN" / "IM BESITZ" Real-Estate Sign Post at house.signPos (never for starter house!)
@@ -1248,6 +1252,9 @@ export function createHouseExteriorGroup(
     addInkOutline(signMesh, 22);
     signGroup.add(signMesh);
   }
+
+  mergeStaticGroupByMaterial(archGroup, new Set([detailGroup]));
+  mergeStaticGroupByMaterial(detailGroup);
 
   return { group, signMesh, doorRing, forSaleTex, ownedTex, lockedTex, glowMeshes, detailGroup };
 }

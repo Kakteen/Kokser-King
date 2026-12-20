@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import {
   ALL_BUILDINGS,
   ATM_POINTS,
@@ -15,6 +16,7 @@ import {
   resolveCircleCollisions,
   resolvePlayerMovement,
 } from './cityLayout';
+import { buildNonOverlappingRoadLayout } from './roadGeometry';
 import {
   ROUNDABOUTS,
   type CompiledWaypoint,
@@ -57,6 +59,7 @@ import { getActiveScheduleSlot, isDistrictBusinessUnlocked } from './gameLogic';
 import { WORLD_SHOPS } from './shopsData';
 import { createShopExteriorGroup, ShopExteriorRig } from './shopModels';
 import { createHarborWaterMaterial, createProceduralTextures, createSkyDomeMaterial } from './materials';
+import { createCargoShipRig, createPortCraneRig, createTugboatRig } from './harborModels';
 import {
   CartelSuvRig,
   CharacterRig,
@@ -360,8 +363,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     const camera = new THREE.PerspectiveCamera(
       62,
       container.clientWidth / Math.max(1, container.clientHeight),
-      0.15,
-      920
+      0.25,
+      760
     );
 
     // 2. Studio Environment Map via RoomEnvironment
@@ -383,7 +386,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     const textures = createProceduralTextures(renderer.capabilities.getMaxAnisotropy());
     const { material: waterMat, uniforms: waterUniforms } = createHarborWaterMaterial();
     const { material: skyDomeMat, uniforms: skyUniforms } = createSkyDomeMaterial();
-    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(760, 32, 20), skyDomeMat);
+    const skyDome = new THREE.Mesh(new THREE.SphereGeometry(680, 32, 20), skyDomeMat);
     cityWorldGroup.add(skyDome);
 
     // Distant Pacific Northwest Mountain Ring
@@ -398,13 +401,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     sunLight.castShadow = !isSoftwareGl;
     sunLight.shadow.mapSize.width = 1024;
     sunLight.shadow.mapSize.height = 1024;
-    const shadowBound = 55;
+    const shadowBound = 42;
     sunLight.shadow.camera.left = -shadowBound;
     sunLight.shadow.camera.right = shadowBound;
     sunLight.shadow.camera.top = shadowBound;
     sunLight.shadow.camera.bottom = -shadowBound;
     sunLight.shadow.camera.near = 1;
-    sunLight.shadow.camera.far = 190;
+    sunLight.shadow.camera.far = 165;
     sunLight.shadow.bias = -0.0005;
     sunLight.shadow.normalBias = 0.025;
     scene.add(sunLight);
@@ -421,10 +424,16 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     // 5. Ground, Extended Perimeter, Harbor Ocean & District Pavements
     const outerTerrain = new THREE.Mesh(
       new THREE.PlaneGeometry(1350, 1350),
-      new THREE.MeshToonMaterial({ color: '#4ade80', gradientMap: textures.comicGradient })
+      new THREE.MeshToonMaterial({
+        color: '#4ade80',
+        gradientMap: textures.comicGradient,
+        polygonOffset: true,
+        polygonOffsetFactor: 4,
+        polygonOffsetUnits: 4,
+      })
     );
     outerTerrain.rotation.x = -Math.PI / 2;
-    outerTerrain.position.y = -0.06;
+    outerTerrain.position.y = -0.8;
     outerTerrain.receiveShadow = true;
     cityWorldGroup.add(outerTerrain);
 
@@ -435,6 +444,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         map: textures.sidewalk,
         roughness: 0.88,
         metalness: 0.04,
+        polygonOffset: true,
+        polygonOffsetFactor: 2,
+        polygonOffsetUnits: 2,
       })
     );
     cityFloor.rotation.x = -Math.PI / 2;
@@ -442,51 +454,101 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityFloor.receiveShadow = true;
     cityWorldGroup.add(cityFloor);
 
-    // Harbor ocean water surrounding the South & West waterfront
-    const waterSouth = new THREE.Mesh(new THREE.PlaneGeometry(1250, 260, 32, 16), waterMat);
+    // Harbor ocean water surrounding the South & West waterfront (vast open ocean)
+    const waterSouth = new THREE.Mesh(new THREE.PlaneGeometry(1600, 550, 32, 16), waterMat);
     waterSouth.rotation.x = -Math.PI / 2;
-    waterSouth.position.set(0, -0.35, WORLD_HALF_SIZE + 130);
+    waterSouth.position.set(0, -0.35, WORLD_HALF_SIZE + 265);
     cityWorldGroup.add(waterSouth);
 
-    const waterWest = new THREE.Mesh(new THREE.PlaneGeometry(260, 760, 16, 24), waterMat);
+    const waterWest = new THREE.Mesh(new THREE.PlaneGeometry(550, 1400, 16, 24), waterMat);
     waterWest.rotation.x = -Math.PI / 2;
-    waterWest.position.set(-WORLD_HALF_SIZE - 130, -0.35, 35);
+    waterWest.position.set(-WORLD_HALF_SIZE - 265, -0.35, 35);
     cityWorldGroup.add(waterWest);
 
     // Dock quay edge wall along harbor waterfront
     const quayMat = new THREE.MeshStandardMaterial({ color: '#44403c', roughness: 0.85, metalness: 0.1 });
-    const quaySouth = new THREE.Mesh(new THREE.BoxGeometry(WORLD_HALF_SIZE * 2 + 4, 0.9, 1.8), quayMat);
-    quaySouth.position.set(0, 0.25, WORLD_HALF_SIZE + 0.9);
+    const quaySouth = new THREE.Mesh(new THREE.BoxGeometry(WORLD_HALF_SIZE * 2 + 4, 1.2, 1.8), quayMat);
+    quaySouth.position.set(0, 0.1, WORLD_HALF_SIZE + 0.9);
     cityWorldGroup.add(quaySouth);
 
-    // Asphalt Roads (glossy/specular sunset sheen, robust polygon offset and Y layering to eliminate intersection z-fighting)
-    for (const r of ROADS) {
-      const roadTex = textures.asphalt.clone();
-      roadTex.needsUpdate = true;
-      roadTex.repeat.set(1, Math.max(2, Math.round(Math.max(r.w, r.d) / 14)));
-      const isCrossRoad = Math.abs(r.x) < 20 || Math.abs(r.z) < 20 || Math.abs(r.x - 96) < 10 || Math.abs(r.x + 96) < 10;
-      const roadMat = new THREE.MeshStandardMaterial({
-        map: roadTex,
-        roughness: 0.32,
-        metalness: 0.16,
-        polygonOffset: true,
-        polygonOffsetFactor: isCrossRoad ? -3 : -2,
-        polygonOffsetUnits: isCrossRoad ? -3 : -2,
-      });
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), roadMat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(r.x, isCrossRoad ? 0.028 : 0.022, r.z);
-      if (r.axis === 'x') {
-        mesh.rotation.z = Math.PI / 2;
-        mesh.geometry.dispose();
-        mesh.geometry = new THREE.PlaneGeometry(r.d, r.w);
+    // Non-overlapping Asphalt Roads & Clean Intersections (zero coplanar XZ overlap, merged into 2 draw calls)
+    const roadLayout = buildNonOverlappingRoadLayout(ROADS, ROUNDABOUTS);
+    const roadMat = new THREE.MeshStandardMaterial({
+      map: textures.asphalt,
+      roughness: 0.34,
+      metalness: 0.15,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const plainAsphaltMat = new THREE.MeshStandardMaterial({
+      map: textures.plainAsphalt,
+      roughness: 0.34,
+      metalness: 0.15,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+
+    const _rotXNeg90 = new THREE.Matrix4().makeRotationX(-Math.PI / 2);
+    const _rotYPos90 = new THREE.Matrix4().makeRotationY(Math.PI / 2);
+
+    const straightRoadGeos: THREE.BufferGeometry[] = [];
+    for (const seg of roadLayout.straightSegments) {
+      const isEw = seg.axis === 'x';
+      const len = isEw ? seg.w : seg.d;
+      const width = isEw ? seg.d : seg.w;
+      const geo = new THREE.PlaneGeometry(width, len);
+      const uv = geo.attributes.uv;
+      const repY = Math.max(0.5, len / 14);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setY(i, uv.getY(i) * repY);
       }
-      mesh.receiveShadow = true;
-      cityWorldGroup.add(mesh);
+      uv.needsUpdate = true;
+      geo.applyMatrix4(_rotXNeg90);
+      if (isEw) {
+        geo.applyMatrix4(_rotYPos90);
+      }
+      geo.translate(seg.x, 0.03, seg.z);
+      straightRoadGeos.push(geo);
+    }
+    if (straightRoadGeos.length > 0) {
+      const mergedRoads = mergeGeometries(straightRoadGeos, false);
+      for (const g of straightRoadGeos) g.dispose();
+      if (mergedRoads) {
+        const roadMesh = new THREE.Mesh(mergedRoads, roadMat);
+        roadMesh.receiveShadow = true;
+        cityWorldGroup.add(roadMesh);
+      }
     }
 
-    // Raised Sidewalk Curbs along the primary avenues (segmented cleanly around N-S streets & roundabouts)
+    const intersectionGeos: THREE.BufferGeometry[] = [];
+    for (const inter of roadLayout.intersections) {
+      const geo = new THREE.PlaneGeometry(inter.w, inter.d);
+      const uv = geo.attributes.uv;
+      const repU = Math.max(0.5, inter.w / 14);
+      const repV = Math.max(0.5, inter.d / 14);
+      for (let i = 0; i < uv.count; i++) {
+        uv.setXY(i, uv.getX(i) * repU, uv.getY(i) * repV);
+      }
+      uv.needsUpdate = true;
+      geo.applyMatrix4(_rotXNeg90);
+      geo.translate(inter.x, 0.03, inter.z);
+      intersectionGeos.push(geo);
+    }
+    if (intersectionGeos.length > 0) {
+      const mergedIntersections = mergeGeometries(intersectionGeos, false);
+      for (const g of intersectionGeos) g.dispose();
+      if (mergedIntersections) {
+        const interMesh = new THREE.Mesh(mergedIntersections, plainAsphaltMat);
+        interMesh.receiveShadow = true;
+        cityWorldGroup.add(interMesh);
+      }
+    }
+
+    // Raised Sidewalk Curbs along the primary avenues (segmented cleanly around N-S streets & roundabouts, merged)
     const curbMat = new THREE.MeshStandardMaterial({ color: '#57534e', roughness: 0.85, metalness: 0.05 });
+    const curbGeos: THREE.BufferGeometry[] = [];
     const nsRoadGaps: { x: number; hw: number }[] = [
       { x: -238, hw: 4.5 },
       { x: -190, hw: 4.5 },
@@ -521,31 +583,38 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       for (const [bStart, bEnd] of merged) {
         const segLen = bStart - cursorX;
         if (segLen > 0.6) {
-          const curb = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.14, 0.35), curbMat);
-          curb.position.set(cursorX + segLen / 2, 0.07, cz);
-          curb.receiveShadow = true;
-          cityWorldGroup.add(curb);
+          const cg = new THREE.BoxGeometry(segLen, 0.14, 0.35);
+          cg.translate(cursorX + segLen / 2, 0.07, cz);
+          curbGeos.push(cg);
         }
         cursorX = Math.max(cursorX, bEnd);
       }
       if (272 - cursorX > 0.6) {
         const segLen = 272 - cursorX;
-        const curb = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.14, 0.35), curbMat);
-        curb.position.set(cursorX + segLen / 2, 0.07, cz);
-        curb.receiveShadow = true;
-        cityWorldGroup.add(curb);
+        const cg = new THREE.BoxGeometry(segLen, 0.14, 0.35);
+        cg.translate(cursorX + segLen / 2, 0.07, cz);
+        curbGeos.push(cg);
+      }
+    }
+    if (curbGeos.length > 0) {
+      const mergedCurbs = mergeGeometries(curbGeos, false);
+      for (const g of curbGeos) g.dispose();
+      if (mergedCurbs) {
+        const curbMesh = new THREE.Mesh(mergedCurbs, curbMat);
+        curbMesh.receiveShadow = true;
+        cityWorldGroup.add(curbMesh);
       }
     }
 
-    // Zebra Crosswalks at key standard intersections (roundabouts generate their own split crosswalks)
+    // Zebra Crosswalks at key standard intersections (merged into 1 draw call)
     const cwMat = new THREE.MeshStandardMaterial({
       map: textures.crosswalk,
       transparent: true,
       roughness: 0.5,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -6,
-      polygonOffsetUnits: -6,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
     });
     const crosswalkSpots: { x: number; z: number; w: number; d: number; rotY: number }[] = [
       { x: -7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
@@ -557,12 +626,20 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       { x: -140, z: -7.5, w: 9.4, d: 3.4, rotY: 0 },
       { x: 140, z: 7.5, w: 9.4, d: 3.4, rotY: 0 },
     ];
+    const cwGeos: THREE.BufferGeometry[] = [];
     for (const cw of crosswalkSpots) {
-      const cwMesh = new THREE.Mesh(new THREE.PlaneGeometry(cw.w, cw.d), cwMat);
-      cwMesh.rotation.x = -Math.PI / 2;
-      cwMesh.rotation.z = cw.rotY;
-      cwMesh.position.set(cw.x, 0.045, cw.z);
-      cityWorldGroup.add(cwMesh);
+      const g = new THREE.PlaneGeometry(cw.w, cw.d);
+      g.applyMatrix4(_rotXNeg90);
+      if (cw.rotY !== 0) g.rotateY(cw.rotY);
+      g.translate(cw.x, 0.048, cw.z);
+      cwGeos.push(g);
+    }
+    if (cwGeos.length > 0) {
+      const mergedCw = mergeGeometries(cwGeos, false);
+      for (const g of cwGeos) g.dispose();
+      if (mergedCw) {
+        cityWorldGroup.add(new THREE.Mesh(mergedCw, cwMat));
+      }
     }
 
     // 6. Buildings & Property Door Beacons
@@ -582,10 +659,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         transparent: true,
         opacity: 0.78,
         side: THREE.DoubleSide,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
       });
       const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.35, 28), ringMat);
       ring.rotation.x = -Math.PI / 2;
-      ring.position.set(prop.doorPos.x, 0.04, prop.doorPos.z);
+      ring.position.set(prop.doorPos.x, 0.058, prop.doorPos.z);
       cityWorldGroup.add(ring);
       propertyRings[prop.id] = ring;
 
@@ -642,6 +723,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         cityWorldGroup.add(rig.group);
         return { def: g, rig };
       });
+    const lastPropertyOwned = new Map<string, boolean>();
+    const lastHouseStatus = new Map<string, 'owned' | 'available' | 'locked'>();
+    const lastGateColor = new Map<string, string>();
 
     // 7. Landmark Water Towers, Utility Poles, Benches, Parked Cars, Containers, ATMs, Streetlamps & Pines
     cityWorldGroup.add(createWaterTower(-72, -88, textures.waterTower));
@@ -744,35 +828,36 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createManhole(-164, -46, textures));
     cityWorldGroup.add(createManhole(164, 46, textures));
 
-    // 7j. Diverse Organic Trees (Broadleaf Oaks, White Birches, Mediterranean Palms)
-    cityWorldGroup.add(
-      createDiverseTrees([
-        // Downtown & Vorstadt Avenues (Oaks & Birches)
-        { x: -38, z: -38, type: 'oak' },
-        { x: -58, z: -38, type: 'birch' },
-        { x: -78, z: -38, type: 'oak' },
-        { x: -160, z: -38, type: 'oak' },
-        { x: -176, z: -38, type: 'birch' },
-        { x: -220, z: -38, type: 'oak' },
-        { x: -176, z: -94, type: 'birch' },
-        { x: -204, z: -94, type: 'oak' },
-        { x: -176, z: -114, type: 'oak' },
-        { x: -204, z: -114, type: 'birch' },
-        // Luxusviertel Coastal & Villa Palm Trees
-        { x: 154, z: -38, type: 'palm' },
-        { x: 172, z: -38, type: 'palm' },
-        { x: 194, z: -38, type: 'palm' },
-        { x: 218, z: -38, type: 'palm' },
-        { x: 242, z: -38, type: 'palm' },
-        { x: 172, z: -94, type: 'palm' },
-        { x: 218, z: -94, type: 'palm' },
-        // Benzie Plaza & Westside Accents
-        { x: 174, z: 38, type: 'oak' },
-        { x: 206, z: 38, type: 'oak' },
-        { x: -160, z: 38, type: 'birch' },
-        { x: -220, z: 38, type: 'oak' },
-      ])
-    );
+    // 7k. Fully Detailed 3D Harbor Waterfront (Cargo Ships, Container Stack Yards, Port Cranes & Tugboats)
+    const ship1 = createCargoShipRig('#1d4ed8', '#f8fafc', ['#ef4444', '#f59e0b', '#10b981', '#38bdf8', '#8b5cf6'], textures.comicGradient);
+    ship1.position.set(-60, 0, WORLD_HALF_SIZE + 48);
+    ship1.rotation.y = 0.15;
+    cityWorldGroup.add(ship1);
+
+    const ship2 = createCargoShipRig('#047857', '#ffffff', ['#f97316', '#3b82f6', '#eab308', '#ec4899', '#06b6d4'], textures.comicGradient);
+    ship2.position.set(70, 0, WORLD_HALF_SIZE + 52);
+    ship2.rotation.y = -0.22;
+    cityWorldGroup.add(ship2);
+
+    const tug1 = createTugboatRig('#f59e0b', textures.comicGradient);
+    tug1.position.set(-15, 0, WORLD_HALF_SIZE + 24);
+    tug1.rotation.y = Math.PI / 2;
+    cityWorldGroup.add(tug1);
+
+    const tug2 = createTugboatRig('#0284c7', textures.comicGradient);
+    tug2.position.set(28, 0, WORLD_HALF_SIZE + 26);
+    tug2.rotation.y = -Math.PI / 3;
+    cityWorldGroup.add(tug2);
+
+    const crane1 = createPortCraneRig('#eab308', textures.comicGradient);
+    crane1.position.set(-45, 0, WORLD_HALF_SIZE + 1.2);
+    crane1.rotation.y = Math.PI;
+    cityWorldGroup.add(crane1);
+
+    const crane2 = createPortCraneRig('#ea580c', textures.comicGradient);
+    crane2.position.set(55, 0, WORLD_HALF_SIZE + 1.2);
+    crane2.rotation.y = Math.PI;
+    cityWorldGroup.add(crane2);
 
     // Street Benches & Ribbed Trash Cans along avenues across all districts
     cityWorldGroup.add(createStreetBench(-20, -40.2, 0));
@@ -2700,7 +2785,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           archLodTimer = 0;
           const px = playerState.x;
           const pz = playerState.z;
-          const lodDistSq = 125 * 125;
+          const lodDistSq = 75 * 75;
           for (let i = 0; i < archDetailGroups.length; i++) {
             const entry = archDetailGroups[i];
             const dx = px - entry.x;
@@ -2710,21 +2795,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
       }
 
-      // Update Property Ring Colors (green if owned, amber if available)
+      // Update Property Ring Colors only when ownership changes
       for (const prop of PROPERTIES) {
+        const owned = Boolean(state.properties[prop.id]?.owned);
+        if (lastPropertyOwned.get(prop.id) === owned) continue;
+        lastPropertyOwned.set(prop.id, owned);
         const ring = propertyRings[prop.id];
         if (!ring) continue;
-        const owned = state.properties[prop.id]?.owned;
         (ring.material as THREE.MeshBasicMaterial).color.set(owned ? '#10b981' : prop.accentColor);
       }
 
-      // Update House Exterior Signs & Rings (IM BESITZ / ZU VERKAUFEN / GEBIETSQUEST NÖTIG)
+      // Update House Exterior Signs & Rings only when status changes
       for (const h of HOUSES) {
-        const rig = houseExteriorRigs[h.id];
-        if (!rig) continue;
         const owned = Boolean(h.isStarterHouse || state.houses?.[h.id]?.owned);
         const unlocked = isDistrictBusinessUnlocked(state, h.district);
         const status: 'owned' | 'available' | 'locked' = owned ? 'owned' : unlocked ? 'available' : 'locked';
+        if (lastHouseStatus.get(h.id) === status) continue;
+        lastHouseStatus.set(h.id, status);
+        const rig = houseExteriorRigs[h.id];
+        if (!rig) continue;
         updateHouseExteriorRigStatus(rig, status);
       }
 
@@ -2755,19 +2844,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
       }
 
-      // Keep all District Gates permanently open for free exploration; status lights show business influence
+      // Keep all District Gates permanently open; mutate status materials only on color change
       for (const g of districtGates) {
-        g.rig.armGroup.rotation.z = THREE.MathUtils.lerp(
-          g.rig.armGroup.rotation.z,
-          Math.PI * 0.44,
-          Math.min(1, dt * 6)
-        );
+        const targetArm = Math.PI * 0.44;
+        if (Math.abs(targetArm - g.rig.armGroup.rotation.z) > 0.002) {
+          g.rig.armGroup.rotation.z = THREE.MathUtils.lerp(
+            g.rig.armGroup.rotation.z,
+            targetArm,
+            Math.min(1, dt * 6)
+          );
+        }
         const bothOpen = _unlockedMap[g.def.districtA] && _unlockedMap[g.def.districtB];
         const ownerB = state.territoryControl[g.def.districtB]?.dominantFaction ?? 'neutral';
         const borderColor = bothOpen ? FACTIONS[ownerB].color : '#f59e0b';
-        g.rig.statusStripMat.color.set(borderColor);
-        g.rig.statusStripMat.emissive.set(borderColor);
-        g.rig.roadLineMat.color.set(borderColor);
+        if (lastGateColor.get(g.def.id) !== borderColor) {
+          lastGateColor.set(g.def.id, borderColor);
+          g.rig.statusStripMat.color.set(borderColor);
+          g.rig.statusStripMat.emissive.set(borderColor);
+          g.rig.roadLineMat.color.set(borderColor);
+        }
       }
 
       // Update Benzie Cartel NPCs (face player)
@@ -3684,9 +3779,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       }
       currentNearestVehicle = bestVeh;
 
-      // Throttle React HUD + Network Position Emission (~15Hz) so React never bottlenecks 60fps WebGL
+      // Throttle React HUD + Network Position Emission (~10Hz) so React never bottlenecks 60fps WebGL
       hudEmitTimer += dt;
-      if (hudEmitTimer >= 0.066) {
+      if (hudEmitTimer >= 0.1) {
         hudEmitTimer = 0;
 
         callbacksRef.current.onPlayerMoveEmit?.({

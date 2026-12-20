@@ -24,10 +24,10 @@ export interface ArchMaterials {
   concrete: THREE.MeshToonMaterial;
   wood: THREE.MeshToonMaterial;
   woodDark: THREE.MeshToonMaterial;
-  glassReflective: THREE.MeshPhysicalMaterial;
-  glassWarmLit: THREE.MeshPhysicalMaterial;
-  glassCoolLit: THREE.MeshPhysicalMaterial;
-  balconyGlass: THREE.MeshPhysicalMaterial;
+  glassReflective: THREE.MeshStandardMaterial;
+  glassWarmLit: THREE.MeshStandardMaterial;
+  glassCoolLit: THREE.MeshStandardMaterial;
+  balconyGlass: THREE.MeshStandardMaterial;
   lampGlow: THREE.MeshStandardMaterial;
   terracotta: THREE.MeshToonMaterial;
   foliageA: THREE.MeshToonMaterial;
@@ -74,39 +74,33 @@ export function getArchMaterials(textures: ProceduralTextures): ArchMaterials {
       map: textures.woodPlanks,
       gradientMap: grad,
     }),
-    glassReflective: new THREE.MeshPhysicalMaterial({
+    glassReflective: new THREE.MeshStandardMaterial({
       color: '#38bdf8',
-      roughness: 0.08,
-      metalness: 0.42,
-      reflectivity: 0.95,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
+      roughness: 0.12,
+      metalness: 0.48,
       emissive: '#0284c7',
-      emissiveIntensity: 0.14,
+      emissiveIntensity: 0.16,
     }),
-    glassWarmLit: new THREE.MeshPhysicalMaterial({
+    glassWarmLit: new THREE.MeshStandardMaterial({
       color: '#fef08a',
-      roughness: 0.1,
+      roughness: 0.14,
       metalness: 0.25,
-      clearcoat: 0.9,
       emissive: '#f59e0b',
-      emissiveIntensity: 0.34,
+      emissiveIntensity: 0.36,
     }),
-    glassCoolLit: new THREE.MeshPhysicalMaterial({
+    glassCoolLit: new THREE.MeshStandardMaterial({
       color: '#bae6fd',
-      roughness: 0.08,
+      roughness: 0.12,
       metalness: 0.45,
-      clearcoat: 1.0,
       emissive: '#38bdf8',
-      emissiveIntensity: 0.24,
+      emissiveIntensity: 0.26,
     }),
-    balconyGlass: new THREE.MeshPhysicalMaterial({
+    balconyGlass: new THREE.MeshStandardMaterial({
       color: '#7dd3fc',
       transparent: true,
       opacity: 0.56,
-      roughness: 0.06,
-      metalness: 0.32,
-      clearcoat: 1.0,
+      roughness: 0.1,
+      metalness: 0.35,
       depthWrite: false,
     }),
     lampGlow: new THREE.MeshStandardMaterial({
@@ -216,7 +210,6 @@ export function add3DWindow(
   // Protruding stone window sill
   const sill = new THREE.Mesh(new THREE.BoxGeometry(w + 0.36, 0.14, 0.34), mats.trimCream);
   sill.position.set(0, -h / 2 - 0.11, 0.16);
-  sill.castShadow = true;
   addInkOutline(sill, 28);
   g.add(sill);
 
@@ -815,7 +808,6 @@ export function add3DAcUnit(
   detailGroup.add(g);
 
   const casing = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.62, 0.42), mats.lightMetal);
-  casing.castShadow = true;
   addInkOutline(casing, 28);
   g.add(casing);
 
@@ -993,7 +985,6 @@ export function add3DYardProps(
     );
     shrub.position.set(sx, 0.44, 0.75);
     shrub.scale.set(1.2, 0.82, 0.95);
-    shrub.castShadow = true;
     addInkOutline(shrub, 30);
     g.add(shrub);
     for (let k = 0; k < 3; k++) {
@@ -1024,7 +1015,6 @@ export function add3DYardProps(
       new THREE.MeshToonMaterial({ color: '#166534', gradientMap: mats.grad })
     );
     bin.position.set(-opts.w * 0.42, 0.43, 0.55);
-    bin.castShadow = true;
     addInkOutline(bin, 26);
     const lid = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.1, 0.62), mats.darkMetal);
     lid.position.set(-opts.w * 0.42, 0.9, 0.55);
