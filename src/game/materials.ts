@@ -24,6 +24,10 @@ export interface ProceduralTextures {
   cobblestone: THREE.CanvasTexture;
   manholeCover: THREE.CanvasTexture;
   trafficSigns: THREE.CanvasTexture;
+  roundaboutAsphalt: THREE.CanvasTexture;
+  roundaboutSign: THREE.CanvasTexture;
+  yieldSign: THREE.CanvasTexture;
+  chevronBoard: THREE.CanvasTexture;
   comicGradient: THREE.DataTexture;
   billboardTextures: THREE.CanvasTexture[];
   anisotropy: number;
@@ -834,6 +838,206 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   trafficSigns.colorSpace = THREE.SRGBColorSpace;
   trafficSigns.anisotropy = aniso;
 
+  // 17b. Circular Roundabout Asphalt Roadway Texture (1024x1024, CCW markings + edge lines)
+  const [rbCanvas, rbCtx] = makeCanvas(1024, 1024);
+  rbCtx.fillStyle = '#2d3340';
+  rbCtx.fillRect(0, 0, 1024, 1024);
+  for (let i = 0; i < 4200; i++) {
+    const x = ((i * 7919) % 1024);
+    const y = ((i * 104729) % 1024);
+    rbCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.038)' : 'rgba(11,11,18,0.11)';
+    rbCtx.fillRect(x, y, 4, 4);
+  }
+  // Inner subtle cobblestone/slate shoulder ring near island (ratio ~0.46..0.52 of outer R=512 -> r=235..266)
+  rbCtx.strokeStyle = 'rgba(11,11,18,0.45)';
+  rbCtx.lineWidth = 10;
+  rbCtx.beginPath();
+  rbCtx.arc(512, 512, 246, 0, Math.PI * 2);
+  rbCtx.stroke();
+  // Crisp inner white edge line around island curb
+  rbCtx.strokeStyle = '#f8fafc';
+  rbCtx.lineWidth = 10;
+  rbCtx.beginPath();
+  rbCtx.arc(512, 512, 256, 0, Math.PI * 2);
+  rbCtx.stroke();
+  // Subtle circular lane guide dash around orbit center (r ~ 374px)
+  rbCtx.save();
+  rbCtx.setLineDash([34, 34]);
+  rbCtx.strokeStyle = 'rgba(248, 250, 252, 0.36)';
+  rbCtx.lineWidth = 7;
+  rbCtx.beginPath();
+  rbCtx.arc(512, 512, 374, 0, Math.PI * 2);
+  rbCtx.stroke();
+  rbCtx.restore();
+  // Outer roadway dashed yield guide only across the 4 cardinal mouths + solid diagonal edge
+  for (let q = 0; q < 4; q++) {
+    const baseAngle = q * (Math.PI / 2);
+    // Solid white outer edge along the 4 curved sidewalk corners
+    rbCtx.strokeStyle = '#0b0b12';
+    rbCtx.lineWidth = 18;
+    rbCtx.beginPath();
+    rbCtx.arc(512, 512, 498, baseAngle + 0.39, baseAngle + Math.PI / 2 - 0.39);
+    rbCtx.stroke();
+    rbCtx.strokeStyle = '#f8fafc';
+    rbCtx.lineWidth = 10;
+    rbCtx.beginPath();
+    rbCtx.arc(512, 512, 498, baseAngle + 0.39, baseAngle + Math.PI / 2 - 0.39);
+    rbCtx.stroke();
+
+    // Dashed white yield line across the incoming half of each road mouth
+    rbCtx.save();
+    rbCtx.setLineDash([16, 14]);
+    rbCtx.strokeStyle = '#fefce8';
+    rbCtx.lineWidth = 10;
+    rbCtx.beginPath();
+    rbCtx.arc(512, 512, 495, baseAngle - 0.36, baseAngle - 0.04);
+    rbCtx.stroke();
+    rbCtx.restore();
+
+    // Curved Counter-Clockwise directional circulation arrow at r = 374px
+    const aMid = baseAngle + Math.PI / 4;
+    const aStart = aMid + 0.24;
+    const aEnd = aMid - 0.20;
+    rbCtx.strokeStyle = '#0b0b12';
+    rbCtx.lineWidth = 22;
+    rbCtx.beginPath();
+    rbCtx.arc(512, 512, 374, aStart, aEnd, true);
+    rbCtx.stroke();
+    rbCtx.strokeStyle = '#f8fafc';
+    rbCtx.lineWidth = 14;
+    rbCtx.beginPath();
+    rbCtx.arc(512, 512, 374, aStart, aEnd, true);
+    rbCtx.stroke();
+
+    // Arrowhead pointing CCW (tangent (+sin(aEnd), -cos(aEnd)))
+    const tipX = 512 + Math.cos(aEnd - 0.09) * 374;
+    const tipY = 512 + Math.sin(aEnd - 0.09) * 374;
+    const leftX = 512 + Math.cos(aEnd + 0.02) * 348;
+    const leftY = 512 + Math.sin(aEnd + 0.02) * 348;
+    const rightX = 512 + Math.cos(aEnd + 0.02) * 400;
+    const rightY = 512 + Math.sin(aEnd + 0.02) * 400;
+    rbCtx.fillStyle = '#0b0b12';
+    rbCtx.beginPath();
+    rbCtx.moveTo(tipX, tipY);
+    rbCtx.lineTo(leftX, leftY);
+    rbCtx.lineTo(rightX, rightY);
+    rbCtx.closePath();
+    rbCtx.fill();
+    rbCtx.fillStyle = '#f8fafc';
+    rbCtx.beginPath();
+    rbCtx.moveTo(
+      512 + Math.cos(aEnd - 0.075) * 374,
+      512 + Math.sin(aEnd - 0.075) * 374
+    );
+    rbCtx.lineTo(
+      512 + Math.cos(aEnd + 0.01) * 354,
+      512 + Math.sin(aEnd + 0.01) * 354
+    );
+    rbCtx.lineTo(
+      512 + Math.cos(aEnd + 0.01) * 394,
+      512 + Math.sin(aEnd + 0.01) * 394
+    );
+    rbCtx.closePath();
+    rbCtx.fill();
+  }
+  const roundaboutAsphalt = new THREE.CanvasTexture(rbCanvas);
+  roundaboutAsphalt.colorSpace = THREE.SRGBColorSpace;
+  roundaboutAsphalt.anisotropy = aniso;
+
+  // 17c. German/European "Kreisverkehr" Blue Roundabout Sign (Zeichen 215)
+  const [rkCanvas, rkCtx] = makeCanvas(256, 256);
+  rkCtx.clearRect(0, 0, 256, 256);
+  rkCtx.fillStyle = '#0b0b12';
+  rkCtx.beginPath();
+  rkCtx.arc(128, 128, 120, 0, Math.PI * 2);
+  rkCtx.fill();
+  rkCtx.fillStyle = '#ffffff';
+  rkCtx.beginPath();
+  rkCtx.arc(128, 128, 112, 0, Math.PI * 2);
+  rkCtx.fill();
+  rkCtx.fillStyle = '#1d4ed8';
+  rkCtx.beginPath();
+  rkCtx.arc(128, 128, 102, 0, Math.PI * 2);
+  rkCtx.fill();
+  for (let i = 0; i < 3; i++) {
+    const a1 = (i * Math.PI * 2) / 3 - Math.PI / 2 + 0.28;
+    const a2 = a1 + 1.35;
+    rkCtx.strokeStyle = '#ffffff';
+    rkCtx.lineWidth = 18;
+    rkCtx.lineCap = 'round';
+    rkCtx.beginPath();
+    rkCtx.arc(128, 128, 56, a1, a2);
+    rkCtx.stroke();
+    // CCW arrow head on arc start (a1)
+    const tx = 128 + Math.cos(a1 - 0.16) * 56;
+    const ty = 128 + Math.sin(a1 - 0.16) * 56;
+    const lx = 128 + Math.cos(a1 + 0.12) * 36;
+    const ly = 128 + Math.sin(a1 + 0.12) * 36;
+    const rx = 128 + Math.cos(a1 + 0.12) * 76;
+    const ry = 128 + Math.sin(a1 + 0.12) * 76;
+    rkCtx.fillStyle = '#ffffff';
+    rkCtx.beginPath();
+    rkCtx.moveTo(tx, ty);
+    rkCtx.lineTo(lx, ly);
+    rkCtx.lineTo(rx, ry);
+    rkCtx.closePath();
+    rkCtx.fill();
+  }
+  const roundaboutSign = new THREE.CanvasTexture(rkCanvas);
+  roundaboutSign.colorSpace = THREE.SRGBColorSpace;
+  roundaboutSign.anisotropy = aniso;
+
+  // 17d. German/European "Vorfahrt gewähren" Yield Sign (Zeichen 205)
+  const [ydCanvas, ydCtx] = makeCanvas(256, 256);
+  ydCtx.clearRect(0, 0, 256, 256);
+  ydCtx.fillStyle = '#0b0b12';
+  ydCtx.beginPath();
+  ydCtx.moveTo(16, 24);
+  ydCtx.lineTo(240, 24);
+  ydCtx.lineTo(128, 236);
+  ydCtx.closePath();
+  ydCtx.fill();
+  ydCtx.fillStyle = '#ef4444';
+  ydCtx.beginPath();
+  ydCtx.moveTo(26, 30);
+  ydCtx.lineTo(230, 30);
+  ydCtx.lineTo(128, 224);
+  ydCtx.closePath();
+  ydCtx.fill();
+  ydCtx.fillStyle = '#ffffff';
+  ydCtx.beginPath();
+  ydCtx.moveTo(60, 52);
+  ydCtx.lineTo(196, 52);
+  ydCtx.lineTo(128, 182);
+  ydCtx.closePath();
+  ydCtx.fill();
+  const yieldSign = new THREE.CanvasTexture(ydCanvas);
+  yieldSign.colorSpace = THREE.SRGBColorSpace;
+  yieldSign.anisotropy = aniso;
+
+  // 17e. Reflective Directional Chevron Panel for Central Island (Richtungsweiser)
+  const [chCanvas, chCtx] = makeCanvas(256, 96);
+  chCtx.fillStyle = '#ffffff';
+  chCtx.fillRect(0, 0, 256, 96);
+  chCtx.fillStyle = '#0b0b12';
+  chCtx.fillRect(0, 0, 256, 8);
+  chCtx.fillRect(0, 88, 256, 8);
+  chCtx.fillStyle = '#ef4444';
+  for (let cx = 24; cx < 236; cx += 62) {
+    chCtx.beginPath();
+    chCtx.moveTo(cx + 28, 12);
+    chCtx.lineTo(cx, 48);
+    chCtx.lineTo(cx + 28, 84);
+    chCtx.lineTo(cx + 52, 84);
+    chCtx.lineTo(cx + 24, 48);
+    chCtx.lineTo(cx + 52, 12);
+    chCtx.closePath();
+    chCtx.fill();
+  }
+  const chevronBoard = new THREE.CanvasTexture(chCanvas);
+  chevronBoard.colorSpace = THREE.SRGBColorSpace;
+  chevronBoard.anisotropy = aniso;
+
   // 18. Vibrant Comic Rooftop Billboards
   const billboardTextures = [
     createComicBillboardTexture('SYNDICAT I', 'STADT DER CHANCEN', '#0ea5e9', '#1d4ed8', '#facc15'),
@@ -863,6 +1067,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     cobblestone,
     manholeCover,
     trafficSigns,
+    roundaboutAsphalt,
+    roundaboutSign,
+    yieldSign,
+    chevronBoard,
     woodPlanks,
     stoneWall,
     stucco,

@@ -15,6 +15,15 @@ import {
   resolveCircleCollisions,
   resolvePlayerMovement,
 } from './cityLayout';
+import {
+  ROUNDABOUTS,
+  type CompiledWaypoint,
+  type LiveVehicleObstacle,
+  compileRoundaboutRoute,
+  evaluateTrafficYieldFactor,
+  resolveRoundaboutObstacleCollisions,
+  steerAroundRoundaboutIslands,
+} from './roundabouts';
 import type { ControlInputMode, TouchInputState } from './touchControls';
 import {
   CARTEL_NPCS,
@@ -475,16 +484,59 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       cityWorldGroup.add(mesh);
     }
 
-    // Raised Sidewalk Curbs along the primary avenues
+    // Raised Sidewalk Curbs along the primary avenues (segmented cleanly around N-S streets & roundabouts)
     const curbMat = new THREE.MeshStandardMaterial({ color: '#57534e', roughness: 0.85, metalness: 0.05 });
+    const nsRoadGaps: { x: number; hw: number }[] = [
+      { x: -238, hw: 4.5 },
+      { x: -190, hw: 4.5 },
+      { x: -140, hw: 5.0 },
+      { x: -96, hw: 4.5 },
+      { x: -46, hw: 4.5 },
+      { x: 0, hw: 6.5 },
+      { x: 46, hw: 4.5 },
+      { x: 96, hw: 4.5 },
+      { x: 140, hw: 5.0 },
+      { x: 190, hw: 4.5 },
+      { x: 238, hw: 4.5 },
+    ];
     for (const cz of [-41.4, -50.6, 41.4, 50.6, -99.4, -108.6, 99.4, 108.6]) {
-      const curb = new THREE.Mesh(new THREE.BoxGeometry(544, 0.14, 0.35), curbMat);
-      curb.position.set(0, 0.07, cz);
-      curb.receiveShadow = true;
-      cityWorldGroup.add(curb);
+      const blockedRanges: [number, number][] = nsRoadGaps.map((g) => [g.x - g.hw - 0.15, g.x + g.hw + 0.15]);
+      for (const rb of ROUNDABOUTS) {
+        if (Math.abs(cz - rb.z) < 6.0) {
+          blockedRanges.push([rb.x - (rb.roadOuterRadius + 0.4), rb.x + (rb.roadOuterRadius + 0.4)]);
+        }
+      }
+      blockedRanges.sort((a, b) => a[0] - b[0]);
+      const merged: [number, number][] = [];
+      for (const r of blockedRanges) {
+        const last = merged[merged.length - 1];
+        if (!last || r[0] > last[1]) {
+          merged.push([r[0], r[1]]);
+        } else {
+          last[1] = Math.max(last[1], r[1]);
+        }
+      }
+      let cursorX = -272;
+      for (const [bStart, bEnd] of merged) {
+        const segLen = bStart - cursorX;
+        if (segLen > 0.6) {
+          const curb = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.14, 0.35), curbMat);
+          curb.position.set(cursorX + segLen / 2, 0.07, cz);
+          curb.receiveShadow = true;
+          cityWorldGroup.add(curb);
+        }
+        cursorX = Math.max(cursorX, bEnd);
+      }
+      if (272 - cursorX > 0.6) {
+        const segLen = 272 - cursorX;
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(segLen, 0.14, 0.35), curbMat);
+        curb.position.set(cursorX + segLen / 2, 0.07, cz);
+        curb.receiveShadow = true;
+        cityWorldGroup.add(curb);
+      }
     }
 
-    // Zebra Crosswalks at key intersections & Altstadt avenue
+    // Zebra Crosswalks at key standard intersections (roundabouts generate their own split crosswalks)
     const cwMat = new THREE.MeshStandardMaterial({
       map: textures.crosswalk,
       transparent: true,
@@ -494,8 +546,6 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       polygonOffsetFactor: -2,
     });
     const crosswalkSpots: { x: number; z: number; w: number; d: number; rotY: number }[] = [
-      { x: -34, z: -46, w: 3.4, d: 8.6, rotY: 0 },
-      { x: -52, z: -46, w: 3.4, d: 8.6, rotY: 0 },
       { x: -7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
       { x: 7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
       { x: -133, z: -46, w: 3.4, d: 8.6, rotY: 0 },
@@ -596,11 +646,11 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createWaterTower(86, 178, textures.waterTower));
 
     const poleCoords: [number, number][] = [
-      [-12, -41.2], [-34, -41.2], [-56, -41.2], [-78, -41.2],
-      [-12, -50.8], [-34, -50.8], [-56, -50.8], [-78, -50.8],
-      [14, -41.2], [36, -41.2], [58, -41.2], [116, -41.2],
-      [-154, -41.2], [-198, -41.2], [-244, -41.2],
-      [154, -41.2], [202, -41.2], [154, 41.2], [202, 41.2], [244, 41.2],
+      [-12, -41.2], [-26, -41.2], [-66, -41.2], [-80, -41.2],
+      [-12, -50.8], [-26, -50.8], [-66, -50.8], [-80, -50.8],
+      [14, -41.2], [28, -41.2], [66, -41.2], [116, -41.2],
+      [-154, -41.2], [-170, -41.2], [-244, -41.2],
+      [154, -41.2], [202, -41.2], [154, 41.2], [212, 41.2], [244, 41.2],
     ];
     for (const [px, pz] of poleCoords) {
       cityWorldGroup.add(createUtilityPole(px, pz));
@@ -608,16 +658,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createPowerLines(poleCoords.slice(0, 4)));
     cityWorldGroup.add(createPowerLines(poleCoords.slice(4, 8)));
 
-    // 7b. European Roundabouts at Major Intersections (Kreisverkehre) + animated fountain jets
-    cityWorldGroup.add(createRoundabout(-46, -46, 6.8, textures, 'fountain')); // Downtown Plaza
-    cityWorldGroup.add(createRoundabout(46, -46, 6.8, textures, 'obelisk'));   // Financial Hub
-    cityWorldGroup.add(createRoundabout(-190, -46, 6.8, textures, 'garden'));  // Vorstadt Green
-    cityWorldGroup.add(createRoundabout(190, 46, 6.8, textures, 'fountain'));   // Benzie Plaza
+    // 7b. Realistic German Roundabouts (Kreisverkehre) from authoritative registry
+    for (const rb of ROUNDABOUTS) {
+      cityWorldGroup.add(createRoundabout(rb.x, rb.z, rb, textures, rb.monument));
+    }
 
-    const fountainJets: FountainJetRig[] = [
-      createFountainJet(-46, -46),
-      createFountainJet(190, 46),
-    ];
+    const fountainJets: FountainJetRig[] = ROUNDABOUTS.filter((rb) => rb.monument === 'fountain').map((rb) =>
+      createFountainJet(rb.x, rb.z)
+    );
     for (const fj of fountainJets) {
       cityWorldGroup.add(fj.group);
     }
@@ -639,16 +687,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       cityWorldGroup.add(createMarketStall(mx, mz, mRot, cA, cB, textures.comicGradient));
     }
 
-    // 7d. Dynamic Traffic Lights with Overhead Gantries at Main Crossings
+    // 7d. Dynamic Traffic Lights at standard non-roundabout crossings
     const trafficLights: TrafficLightRig[] = [
-      createTrafficLight(-46, -40, 0),
-      createTrafficLight(-46, -52, Math.PI),
-      createTrafficLight(-52, -46, Math.PI / 2),
-      createTrafficLight(-40, -46, -Math.PI / 2),
-      createTrafficLight(46, -40, 0),
-      createTrafficLight(46, -52, Math.PI),
       createTrafficLight(0, -40, 0),
+      createTrafficLight(0, -52, Math.PI),
       createTrafficLight(0, 40, Math.PI),
+      createTrafficLight(0, 52, 0),
+      createTrafficLight(96, -40, 0),
+      createTrafficLight(-96, -40, 0),
     ];
     for (const tl of trafficLights) {
       cityWorldGroup.add(tl.group);
@@ -680,24 +726,21 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createPowerBox(-18, 51.2, Math.PI));
     cityWorldGroup.add(createPowerBox(164, 51.2, Math.PI));
 
-    // 7h. Official Traffic Signs (STOP & 50 km/h Speed Limit)
-    cityWorldGroup.add(createTrafficSign(-42, -40.5, 0, 'stop', textures));
-    cityWorldGroup.add(createTrafficSign(-50, -51.5, Math.PI, 'stop', textures));
-    cityWorldGroup.add(createTrafficSign(42, -40.5, 0, 'stop', textures));
+    // 7h. Official Traffic Signs (50 km/h Speed Limit along avenues; roundabout signs sit on each arm)
     cityWorldGroup.add(createTrafficSign(-20, -41.2, 0, 'speed50', textures));
     cityWorldGroup.add(createTrafficSign(20, -41.2, 0, 'speed50', textures));
     cityWorldGroup.add(createTrafficSign(150, -41.2, 0, 'speed50', textures));
     cityWorldGroup.add(createTrafficSign(-150, -41.2, 0, 'speed50', textures));
 
-    // 7i. Cast-Iron City Sewer Manhole Covers embedded in Asphalt
-    cityWorldGroup.add(createManhole(-46, -42, textures));
-    cityWorldGroup.add(createManhole(-46, -50, textures));
-    cityWorldGroup.add(createManhole(46, -42, textures));
+    // 7i. Cast-Iron City Sewer Manhole Covers embedded in straight Asphalt stretches (clear of roundabouts)
+    cityWorldGroup.add(createManhole(-72, -46, textures));
+    cityWorldGroup.add(createManhole(-22, -46, textures));
+    cityWorldGroup.add(createManhole(22, -46, textures));
     cityWorldGroup.add(createManhole(-96, -46, textures));
     cityWorldGroup.add(createManhole(0, -46, textures));
     cityWorldGroup.add(createManhole(-140, -46, textures));
-    cityWorldGroup.add(createManhole(-190, -46, textures));
-    cityWorldGroup.add(createManhole(190, 46, textures));
+    cityWorldGroup.add(createManhole(-164, -46, textures));
+    cityWorldGroup.add(createManhole(164, 46, textures));
 
     // 7j. Diverse Organic Trees (Broadleaf Oaks, White Birches, Mediterranean Palms)
     cityWorldGroup.add(
@@ -741,8 +784,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createStreetBench(172, 51.6, Math.PI));
     cityWorldGroup.add(createTrashCan(174.5, 51.6));
 
-    // Parked Civilian Sedans & Cartel Vehicles along curbs
-    cityWorldGroup.add(createParkedSedan(-54, -48.6, Math.PI / 2, '#1f2937', textures.contactShadow));
+    // Parked Civilian Sedans & Cartel Vehicles along straight curbs (well clear of roundabouts)
+    cityWorldGroup.add(createParkedSedan(-72, -48.6, Math.PI / 2, '#1f2937', textures.contactShadow));
     cityWorldGroup.add(createParkedSedan(28, -42.6, -Math.PI / 2, '#7f1d1d', textures.contactShadow));
     cityWorldGroup.add(createParkedSedan(-38, 42.6, Math.PI / 2, '#334155', textures.contactShadow));
     cityWorldGroup.add(createParkedSedan(-210, -42.6, Math.PI / 2, '#166534', textures.contactShadow));
@@ -760,19 +803,28 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
 
     const lampBulbs: THREE.MeshStandardMaterial[] = [];
     const lampHalos: THREE.SpriteMaterial[] = [];
-    const lampCoords = [
+    const lampCoords: [number, number][] = [
       [-7, -20], [7, -20], [-7, 20], [7, 20],
       [-7, -75], [7, -75], [-7, 75], [7, 75],
       [-7, -140], [7, -140], [-7, 140], [7, 140],
       [-7, -210], [7, -210], [-7, 210], [7, 210],
-      [-26, -41.5], [-40, -41.5], [-60, -41.5], [-84, -41.5], [-118, -41.5],
-      [-40, 52], [40, -52], [40, 52], [86, -52], [86, 52],
-      [-154, -41.5], [-210, -41.5], [-252, -41.5],
+      [-26, -41.5], [-66, -41.5], [-84, -41.5], [-118, -41.5],
+      [-40, 52], [40, 52], [86, -52], [86, 52],
+      [-154, -41.5], [-212, -41.5], [-252, -41.5],
       [-154, 52], [-210, 52], [-252, 52],
       [154, -41.5], [210, -41.5], [252, -41.5],
-      [154, 52], [210, 52], [252, 52],
+      [154, 52], [212, 52], [252, 52],
       [-96, -158], [96, -158], [-96, 158], [96, 158],
     ];
+    for (const rb of ROUNDABOUTS) {
+      const diag = (rb.curbOuterRadius + 1.35) * 0.7071;
+      lampCoords.push(
+        [rb.x - diag, rb.z - diag],
+        [rb.x + diag, rb.z - diag],
+        [rb.x - diag, rb.z + diag],
+        [rb.x + diag, rb.z + diag]
+      );
+    }
     for (const [lx, lz] of lampCoords) {
       const lamp = createStreetLamp(lx, lz, textures.sunHalo);
       cityWorldGroup.add(lamp.group);
@@ -787,9 +839,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       treePositions.push({ x: 288, z: i });
     }
     treePositions.push(
-      { x: -37, z: -36 },
-      { x: -38, z: -55 },
-      { x: -53, z: -55 },
+      { x: -34, z: -34 },
+      { x: -34, z: -57 },
+      { x: -58, z: -57 },
       { x: -84, z: -36 },
       { x: -86, z: -55 },
       { x: -104, z: -55 },
@@ -925,14 +977,18 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     });
 
     // 10b. Living-World Ambient Traffic Cars (comic-styled sedans, hatchbacks & vans)
+    // All routes use German Rechtsverkehr right-hand lanes and compile smoothly through roundabouts
+    // (1st exit 90°, 2nd exit 180°, 3rd exit 270°) with yielding right-of-way.
     interface AmbientCar {
+      id: string;
       rig: TrafficCarRig;
-      waypoints: { x: number; z: number }[];
+      waypoints: CompiledWaypoint[];
       wpIdx: number;
       x: number;
       z: number;
       yaw: number;
       speed: number;
+      waitTimer: number;
     }
     const ambientCarRoutes: {
       color: string;
@@ -944,130 +1000,177 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         color: '#ef4444',
         model: 'sedan',
         speed: 9.5,
+        // Inner clockwise loop: Eastbound across rb_dt & rb_ges (2nd exit W->E)
         waypoints: [
-          { x: -125, z: -43.2 },
-          { x: 125, z: -43.2 },
-          { x: 125, z: 48.8 },
-          { x: -125, z: 48.8 },
+          { x: -93.65, z: -43.65 },
+          { x: 93.65, z: -43.65 },
+          { x: 93.65, z: 43.65 },
+          { x: -93.65, z: 43.65 },
         ],
       },
       {
         color: '#facc15',
         model: 'hatch',
         speed: 8.8,
+        // Inner counter-clockwise loop: Westbound across rb_ges & rb_dt (2nd exit E->W)
         waypoints: [
-          { x: 125, z: -48.8 },
-          { x: -125, z: -48.8 },
-          { x: -125, z: 43.2 },
-          { x: 125, z: 43.2 },
+          { x: 98.35, z: -48.35 },
+          { x: -98.35, z: -48.35 },
+          { x: -98.35, z: 48.35 },
+          { x: 98.35, z: 48.35 },
         ],
       },
       {
         color: '#0ea5e9',
         model: 'van',
         speed: 7.4,
+        // Vorstadt loop: enters rb_vor from W and takes 3rd exit (270° W->N)
         waypoints: [
-          { x: -250, z: -43.2 },
-          { x: -140, z: -43.2 },
-          { x: -140, z: 43.2 },
-          { x: -250, z: 43.2 },
+          { x: -235.65, z: -43.65 },
+          { x: -190, z: -46 },
+          { x: -187.65, z: -165.65 },
+          { x: -142.35, z: -165.65 },
+          { x: -142.35, z: 43.65 },
+          { x: -235.65, z: 43.65 },
         ],
       },
       {
         color: '#10b981',
         model: 'sedan',
         speed: 9.2,
+        // Central N-S Boulevard Rechtsverkehr
         waypoints: [
-          { x: -2.8, z: -220 },
-          { x: -2.8, z: 215 },
-          { x: 2.8, z: 215 },
-          { x: 2.8, z: -220 },
+          { x: -2.35, z: -220 },
+          { x: -2.35, z: 215 },
+          { x: 2.35, z: 215 },
+          { x: 2.35, z: -220 },
         ],
       },
       {
         color: '#f97316',
         model: 'van',
         speed: 7.9,
+        // North Midtown loop: takes 1st exit (90° N->W) at rb_ges and 1st exit (90° E->N) at rb_dt
         waypoints: [
-          { x: 2.8, z: 185 },
-          { x: 2.8, z: -185 },
-          { x: -2.8, z: -185 },
-          { x: -2.8, z: 185 },
+          { x: -43.65, z: -165.65 },
+          { x: 43.65, z: -165.65 },
+          { x: 46, z: -46 },
+          { x: -46, z: -46 },
         ],
       },
       {
         color: '#ec4899',
         model: 'hatch',
         speed: 8.6,
+        // East & Benzie Plaza loop: enters rb_ben from E and takes 3rd exit (270° E->S)
         waypoints: [
-          { x: 145, z: -43.2 },
-          { x: 252, z: -43.2 },
-          { x: 252, z: 43.2 },
-          { x: 145, z: 43.2 },
+          { x: 142.35, z: -43.65 },
+          { x: 235.65, z: -43.65 },
+          { x: 235.65, z: 43.65 },
+          { x: 190, z: 46 },
+          { x: 187.65, z: 165.65 },
+          { x: 142.35, z: 165.65 },
         ],
       },
       {
         color: '#a855f7',
         model: 'sedan',
         speed: 9.8,
+        // Upper Downtown/Geschäft loop: crosses rb_ges & rb_dt Westbound (2nd exit E->W)
         waypoints: [
-          { x: -96, z: -170 },
-          { x: 96, z: -170 },
-          { x: 96, z: -48.8 },
-          { x: -96, z: -48.8 },
+          { x: -93.65, z: -165.65 },
+          { x: 93.65, z: -165.65 },
+          { x: 93.65, z: -48.35 },
+          { x: -93.65, z: -48.35 },
         ],
       },
       {
         color: '#22c55e',
         model: 'hatch',
         speed: 8.2,
+        // Vorstadt/Westside N-S loop: crosses rb_vor (2nd exit N->S)
         waypoints: [
-          { x: -137, z: -165 },
-          { x: -137, z: 165 },
-          { x: -143, z: 165 },
-          { x: -143, z: -165 },
+          { x: -192.35, z: -170.35 },
+          { x: -190, z: -46 },
+          { x: -192.35, z: 170.35 },
+          { x: -137.65, z: 170.35 },
+          { x: -137.65, z: -170.35 },
         ],
       },
       {
         color: '#f43f5e',
         model: 'sedan',
         speed: 8.4,
+        // South Midtown clockwise loop
         waypoints: [
-          { x: -96, z: 48.8 },
-          { x: 96, z: 48.8 },
-          { x: 96, z: 170 },
-          { x: -96, z: 170 },
+          { x: -93.65, z: 48.35 },
+          { x: 93.65, z: 48.35 },
+          { x: 93.65, z: 165.65 },
+          { x: -93.65, z: 165.65 },
         ],
       },
       {
         color: '#06b6d4',
         model: 'van',
-        speed: 7.2,
+        speed: 7.5,
+        // Benzie/Luxus loop: crosses rb_ben Northbound (2nd exit S->N)
         waypoints: [
-          { x: 137, z: 165 },
-          { x: 137, z: -165 },
-          { x: 143, z: -165 },
-          { x: 143, z: 165 },
+          { x: 192.35, z: 170.35 },
+          { x: 190, z: 46 },
+          { x: 192.35, z: -170.35 },
+          { x: 137.65, z: -170.35 },
+          { x: 137.65, z: 170.35 },
+        ],
+      },
+      {
+        color: '#eab308',
+        model: 'sedan',
+        speed: 8.5,
+        // Vorstadt cross-avenue: enters rb_vor from E and takes 2nd exit (E->W) + returns via z=48.35
+        waypoints: [
+          { x: -142.35, z: -48.35 },
+          { x: -238, z: -48.35 },
+          { x: -240.35, z: 48.35 },
+          { x: -137.65, z: 48.35 },
+        ],
+      },
+      {
+        color: '#3b82f6',
+        model: 'hatch',
+        speed: 8.9,
+        // Benzie Plaza Eastbound crossing: enters rb_ben from W (2nd exit W->E)
+        waypoints: [
+          { x: 142.35, z: 48.35 },
+          { x: 235.65, z: 48.35 },
+          { x: 235.65, z: 165.65 },
+          { x: 142.35, z: 165.65 },
         ],
       },
     ];
     const ambientCars: AmbientCar[] = ambientCarRoutes.map((route, idx) => {
-      const start = route.waypoints[idx % route.waypoints.length];
+      const compiled = compileRoundaboutRoute(route.waypoints);
+      const startIdx = (idx * 3) % compiled.length;
+      const start = compiled[startIdx];
+      const next = compiled[(startIdx + 1) % compiled.length];
+      const initYaw = Math.atan2(next.x - start.x, next.z - start.z);
       const rig = createTrafficCarRig(route.color, route.model, textures.contactShadow, textures.comicGradient);
       rig.group.position.set(start.x, 0, start.z);
+      rig.group.rotation.y = initYaw;
       cityWorldGroup.add(rig.group);
       return {
+        id: `ambient_${idx}`,
         rig,
-        waypoints: route.waypoints,
-        wpIdx: (idx + 1) % route.waypoints.length,
+        waypoints: compiled,
+        wpIdx: (startIdx + 1) % compiled.length,
         x: start.x,
         z: start.z,
-        yaw: 0,
+        yaw: initYaw,
         speed: route.speed,
+        waitTimer: 0,
       };
     });
 
-    // 10c. Living-World Strolling Sidewalk Pedestrians
+    // 10c. Living-World Strolling Sidewalk Pedestrians (split cleanly around roundabout plazas)
     interface AmbientPed {
       rig: CharacterRig;
       p1: { x: number; z: number };
@@ -1079,16 +1182,23 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       walkPhase: number;
     }
     const pedSpecs: { x1: number; z1: number; x2: number; z2: number; shirt: string; pants: string; hair: string }[] = [
-      { x1: -12, z1: -39.5, x2: -82, z2: -39.5, shirt: '#ef4444', pants: '#1e293b', hair: '#451a03' },
-      { x1: -80, z1: -52.5, x2: -14, z2: -52.5, shirt: '#0ea5e9', pants: '#334155', hair: '#09090b' },
-      { x1: 14, z1: -39.5, x2: 88, z2: -39.5, shirt: '#f59e0b', pants: '#0f172a', hair: '#78350f' },
-      { x1: 88, z1: -52.5, x2: 14, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#27272a' },
-      { x1: -156, z1: -39.5, x2: -228, z2: -39.5, shirt: '#ec4899', pants: '#312e81', hair: '#713f12' },
-      { x1: -228, z1: -52.5, x2: -156, z2: -52.5, shirt: '#8b5cf6', pants: '#18181b', hair: '#09090b' },
+      { x1: -12, z1: -39.5, x2: -32, z2: -39.5, shirt: '#ef4444', pants: '#1e293b', hair: '#451a03' },
+      { x1: -60, z1: -39.5, x2: -82, z2: -39.5, shirt: '#06b6d4', pants: '#1e293b', hair: '#27272a' },
+      { x1: -80, z1: -52.5, x2: -60, z2: -52.5, shirt: '#0ea5e9', pants: '#334155', hair: '#09090b' },
+      { x1: -32, z1: -52.5, x2: -14, z2: -52.5, shirt: '#84cc16', pants: '#1e293b', hair: '#451a03' },
+      { x1: 14, z1: -39.5, x2: 32, z2: -39.5, shirt: '#f59e0b', pants: '#0f172a', hair: '#78350f' },
+      { x1: 60, z1: -39.5, x2: 88, z2: -39.5, shirt: '#ec4899', pants: '#1e293b', hair: '#09090b' },
+      { x1: 88, z1: -52.5, x2: 60, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#27272a' },
+      { x1: 32, z1: -52.5, x2: 14, z2: -52.5, shirt: '#f97316', pants: '#0f172a', hair: '#78350f' },
+      { x1: -156, z1: -39.5, x2: -175, z2: -39.5, shirt: '#ec4899', pants: '#312e81', hair: '#713f12' },
+      { x1: -205, z1: -39.5, x2: -228, z2: -39.5, shirt: '#0ea5e9', pants: '#18181b', hair: '#09090b' },
+      { x1: -228, z1: -52.5, x2: -205, z2: -52.5, shirt: '#8b5cf6', pants: '#18181b', hair: '#09090b' },
+      { x1: -175, z1: -52.5, x2: -156, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#451a03' },
       { x1: -156, z1: 39.5, x2: -225, z2: 39.5, shirt: '#f97316', pants: '#1e293b', hair: '#451a03' },
       { x1: -14, z1: 39.5, x2: -82, z2: 39.5, shirt: '#14b8a6', pants: '#0f172a', hair: '#1c1917' },
       { x1: 156, z1: -39.5, x2: 234, z2: -39.5, shirt: '#eab308', pants: '#1e293b', hair: '#3f2d21' },
-      { x1: 234, z1: 39.5, x2: 156, z2: 39.5, shirt: '#f43f5e', pants: '#18181b', hair: '#09090b' },
+      { x1: 234, z1: 39.5, x2: 205, z2: 39.5, shirt: '#f43f5e', pants: '#18181b', hair: '#09090b' },
+      { x1: 175, z1: 39.5, x2: 156, z2: 39.5, shirt: '#a855f7', pants: '#0f172a', hair: '#27272a' },
       { x1: -6.8, z1: -18, x2: -6.8, z2: 36, shirt: '#3b82f6', pants: '#1e293b', hair: '#78350f' },
       { x1: 6.8, z1: 36, x2: 6.8, z2: -36, shirt: '#22c55e', pants: '#0f172a', hair: '#27272a' },
       { x1: -206, z1: -92, x2: -174, z2: -92, shirt: '#fb7185', pants: '#334155', hair: '#451a03' },
@@ -1210,12 +1320,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     interface PoliceUnit {
       id: string;
       isCar: boolean;
-      waypoints: { x: number; z: number }[];
+      waypoints: CompiledWaypoint[];
       wpIdx: number;
       x: number;
       z: number;
       yaw: number;
       walkPhase: number;
+      waitTimer: number;
       mode: 'patrol' | 'investigate' | 'chase';
       chasing: boolean;
       hasLos: boolean;
@@ -1227,20 +1338,27 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     }
 
     const policeUnits: PoliceUnit[] = POLICE_PATROL_ROUTES.map((route) => {
-      const start = route.waypoints[0];
+      const compiled: CompiledWaypoint[] = route.isCar
+        ? compileRoundaboutRoute(route.waypoints)
+        : route.waypoints.map((w) => ({ x: w.x, z: w.z, role: 'road' }));
+      const start = compiled[0];
+      const next = compiled[1 % compiled.length];
+      const initYaw = Math.atan2(next.x - start.x, next.z - start.z);
       if (route.isCar) {
         const carRig = createPoliceCarRig(textures.contactShadow);
         carRig.group.position.set(start.x, 0, start.z);
+        carRig.group.rotation.y = initYaw;
         cityWorldGroup.add(carRig.group);
         return {
           id: route.id,
           isCar: true,
-          waypoints: route.waypoints,
-          wpIdx: 1,
+          waypoints: compiled,
+          wpIdx: 1 % compiled.length,
           x: start.x,
           z: start.z,
-          yaw: 0,
+          yaw: initYaw,
           walkPhase: 0,
+          waitTimer: 0,
           mode: 'patrol',
           chasing: false,
           hasLos: false,
@@ -1258,16 +1376,18 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       footRig.group.position.set(start.x, 0, start.z);
+      footRig.group.rotation.y = initYaw;
       cityWorldGroup.add(footRig.group);
       return {
         id: route.id,
         isCar: false,
-        waypoints: route.waypoints,
-        wpIdx: 1,
+        waypoints: compiled,
+        wpIdx: 1 % compiled.length,
         x: start.x,
         z: start.z,
-        yaw: 0,
+        yaw: initYaw,
         walkPhase: 0,
+        waitTimer: 0,
         mode: 'patrol',
         chasing: false,
         hasLos: false,
@@ -1297,31 +1417,39 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     interface CartelPatrolUnit {
       id: string;
       isVehicle: boolean;
-      waypoints: { x: number; z: number }[];
+      waypoints: CompiledWaypoint[];
       wpIdx: number;
       x: number;
       z: number;
       yaw: number;
       walkPhase: number;
+      waitTimer: number;
       suvRig?: CartelSuvRig;
       guardRig?: CharacterRig;
     }
 
     const cartelPatrols: CartelPatrolUnit[] = CARTEL_PATROL_ROUTES.map((route) => {
-      const start = route.waypoints[0];
+      const compiled: CompiledWaypoint[] = route.isVehicle
+        ? compileRoundaboutRoute(route.waypoints)
+        : route.waypoints.map((w) => ({ x: w.x, z: w.z, role: 'road' }));
+      const start = compiled[0];
+      const next = compiled[1 % compiled.length];
+      const initYaw = Math.atan2(next.x - start.x, next.z - start.z);
       if (route.isVehicle) {
         const suvRig = createCartelSuvRig(textures.contactShadow);
         suvRig.group.position.set(start.x, 0, start.z);
+        suvRig.group.rotation.y = initYaw;
         cityWorldGroup.add(suvRig.group);
         return {
           id: route.id,
           isVehicle: true,
-          waypoints: route.waypoints,
-          wpIdx: 1,
+          waypoints: compiled,
+          wpIdx: 1 % compiled.length,
           x: start.x,
           z: start.z,
-          yaw: 0,
+          yaw: initYaw,
           walkPhase: 0,
+          waitTimer: 0,
           suvRig,
         };
       }
@@ -1334,19 +1462,24 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         contactShadowTex: textures.contactShadow,
       });
       guardRig.group.position.set(start.x, 0, start.z);
+      guardRig.group.rotation.y = initYaw;
       cityWorldGroup.add(guardRig.group);
       return {
         id: route.id,
         isVehicle: false,
-        waypoints: route.waypoints,
-        wpIdx: 1,
+        waypoints: compiled,
+        wpIdx: 1 % compiled.length,
         x: start.x,
         z: start.z,
-        yaw: 0,
+        yaw: initYaw,
         walkPhase: Math.random() * Math.PI * 2,
+        waitTimer: 0,
         guardRig,
       };
     });
+
+    // Pre-allocated live vehicle registry updated every frame for roundabout yield & spacing AI
+    const liveVehicles: LiveVehicleObstacle[] = [];
 
     // 11d. Interior World Runtime State (loaded dynamically when entering any house)
     let loadedHouseKey: string | null = null;
@@ -2304,6 +2437,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         const nx = activeVeh.x + Math.sin(activeVeh.yaw) * playerState.carSpeed * dt;
         const nz = activeVeh.z + Math.cos(activeVeh.yaw) * playerState.carSpeed * dt;
         const resolved = resolvePlayerMovement(activeVeh.x, activeVeh.z, nx, nz, 1.45, _unlockedMap);
+        if (resolved.hitRoundaboutIsland) {
+          playerState.carSpeed *= 0.68;
+        }
         if (resolved.blockedByDistrict && blockedNotifyCooldown <= 0) {
           blockedNotifyCooldown = 2.4;
           callbacksRef.current.onBlockedByDistrict(resolved.blockedByDistrict);
@@ -2640,32 +2776,80 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
       }
 
-      // Update Benzie Cartel SUVs & Foot Guards
+      // Build live vehicle snapshot for roundabout right-of-way (Vorfahrt) & safe spacing
+      liveVehicles.length = 0;
+      for (let i = 0; i < ambientCars.length; i++) {
+        const ac = ambientCars[i];
+        liveVehicles.push({ id: ac.id, x: ac.x, z: ac.z, yaw: ac.yaw, speed: ac.speed });
+      }
+      for (let i = 0; i < cartelPatrols.length; i++) {
+        const cp = cartelPatrols[i];
+        if (cp.isVehicle) {
+          liveVehicles.push({ id: cp.id, x: cp.x, z: cp.z, yaw: cp.yaw, speed: 6.8 });
+        }
+      }
+      for (let i = 0; i < policeUnits.length; i++) {
+        const pu = policeUnits[i];
+        if (pu.isCar) {
+          liveVehicles.push({ id: pu.id, x: pu.x, z: pu.z, yaw: pu.yaw, speed: 7.4 });
+        }
+      }
+      const worldVehicles = vehiclesRef?.current;
+      if (worldVehicles) {
+        for (let i = 0; i < worldVehicles.length; i++) {
+          const wv = worldVehicles[i];
+          liveVehicles.push({
+            id: `player_veh_${wv.id}`,
+            x: wv.x,
+            z: wv.z,
+            yaw: wv.yaw,
+            speed: activeVeh && activeVeh.id === wv.id ? Math.abs(playerState.carSpeed) : 0,
+          });
+        }
+      }
+
+      // Update Benzie Cartel SUVs & Foot Guards (with roundabout yielding & center-island avoidance)
       for (const cp of cartelPatrols) {
         const wp = cp.waypoints[cp.wpIdx];
         const dx = wp.x - cp.x;
         const dz = wp.z - cp.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 2.2) {
+        const reachDist = cp.isVehicle && wp.role === 'rb_circle' ? 1.85 : 2.15;
+        if (dist < reachDist) {
           cp.wpIdx = (cp.wpIdx + 1) % cp.waypoints.length;
         }
         if (dist > 0.3) {
-          const spd = cp.isVehicle ? 6.8 : 2.3;
-          const res = resolveCircleCollisions(
-            cp.x + (dx / dist) * spd * dt,
-            cp.z + (dz / dist) * spd * dt,
-            cp.isVehicle ? 1.5 : 0.45,
-            WORLD_HALF_SIZE - 2
-          );
-          cp.x = res.x;
-          cp.z = res.z;
-          cp.yaw = Math.atan2(dx, dz);
+          let moveScale = 1.0;
+          if (cp.isVehicle) {
+            moveScale = evaluateTrafficYieldFactor(cp.id, cp.x, cp.z, cp.yaw, wp, cp.waitTimer, liveVehicles);
+            if (!activeVeh && Math.hypot(playerState.x - cp.x, playerState.z - cp.z) < 5.0) {
+              moveScale = 0;
+            }
+            cp.waitTimer = moveScale < 0.12 ? cp.waitTimer + dt : 0;
+          }
+          const spd = (cp.isVehicle ? 6.8 : 2.3) * moveScale;
+          if (spd > 0.05) {
+            const res = resolveCircleCollisions(
+              cp.x + (dx / dist) * spd * dt,
+              cp.z + (dz / dist) * spd * dt,
+              cp.isVehicle ? 1.5 : 0.45,
+              WORLD_HALF_SIZE - 2
+            );
+            cp.x = res.x;
+            cp.z = res.z;
+          }
+          const targetYaw = Math.atan2(dx, dz);
+          let yawDiff = targetYaw - cp.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          cp.yaw += yawDiff * Math.min(1, dt * (cp.isVehicle ? 8.5 : 10));
         }
         if (cp.isVehicle && cp.suvRig) {
           cp.suvRig.group.position.set(cp.x, 0, cp.z);
           cp.suvRig.group.rotation.y = cp.yaw;
+          const wheelScale = cp.waitTimer > 0.05 ? 0 : 1;
           for (const w of cp.suvRig.wheels) {
-            w.rotation.x += dt * 9;
+            w.rotation.x += dt * 9 * wheelScale;
           }
         } else if (cp.guardRig) {
           cp.guardRig.group.position.set(cp.x, 0, cp.z);
@@ -2704,23 +2888,46 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
       }
 
-      // Update Living-World Ambient Traffic Cars
+      // Update Living-World Ambient Traffic Cars (yielding at roundabout entries + CCW lane following)
       for (let i = 0; i < ambientCars.length; i++) {
         const car = ambientCars[i];
         const wp = car.waypoints[car.wpIdx];
         const dx = wp.x - car.x;
         const dz = wp.z - car.z;
         const dist = Math.hypot(dx, dz);
-        if (dist < 2.2) {
+        const reachDist = wp.role === 'rb_circle' ? 1.85 : 2.1;
+        if (dist < reachDist) {
           car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
         }
-        const playerDist = Math.hypot(playerState.x - car.x, playerState.z - car.z);
-        const moveScale = playerDist < 5.5 ? 0.0 : playerDist < 9.5 ? 0.45 : 1.0;
-        if (dist > 0.3 && moveScale > 0) {
+        const playerDist = !activeVeh ? Math.hypot(playerState.x - car.x, playerState.z - car.z) : 99;
+        const playerScale = playerDist < 5.2 ? 0.0 : playerDist < 8.8 ? 0.45 : 1.0;
+        const yieldScale = evaluateTrafficYieldFactor(
+          car.id,
+          car.x,
+          car.z,
+          car.yaw,
+          wp,
+          car.waitTimer,
+          liveVehicles
+        );
+        const moveScale = Math.min(playerScale, yieldScale);
+        car.waitTimer = moveScale < 0.12 ? car.waitTimer + dt : 0;
+
+        if (dist > 0.25 && moveScale > 0.02) {
           const step = car.speed * moveScale * dt;
-          car.x += (dx / dist) * step;
-          car.z += (dz / dist) * step;
-          car.yaw = Math.atan2(dx, dz);
+          const res = resolveCircleCollisions(
+            car.x + (dx / dist) * step,
+            car.z + (dz / dist) * step,
+            1.35,
+            WORLD_HALF_SIZE - 2
+          );
+          car.x = res.x;
+          car.z = res.z;
+          const targetYaw = Math.atan2(dx, dz);
+          let yawDiff = targetYaw - car.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          car.yaw += yawDiff * Math.min(1, dt * 9.5);
           for (let w = 0; w < car.rig.wheels.length; w++) {
             car.rig.wheels[w].rotation.x += dt * 10 * moveScale;
           }
@@ -2749,8 +2956,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         if (dist < 1.2) {
           ped.toP2 = !ped.toP2;
         } else {
-          ped.x += (dx / dist) * ped.speed * dt;
-          ped.z += (dz / dist) * ped.speed * dt;
+          const pedRes = resolveRoundaboutObstacleCollisions(
+            ped.x + (dx / dist) * ped.speed * dt,
+            ped.z + (dz / dist) * ped.speed * dt,
+            0.4
+          );
+          ped.x = pedRes.x;
+          ped.z = pedRes.z;
           ped.rig.group.position.set(ped.x, 0, ped.z);
           ped.rig.group.rotation.y = Math.atan2(dx, dz);
           ped.walkPhase += dt * 6.5;
@@ -2936,8 +3148,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           anyPoliceInvestigating = true;
         }
 
-        let targetX = unit.waypoints[unit.wpIdx].x;
-        let targetZ = unit.waypoints[unit.wpIdx].z;
+        const targetWp = unit.waypoints[unit.wpIdx];
+        let targetX = targetWp.x;
+        let targetZ = targetWp.z;
         if (unit.mode === 'chase' || unit.mode === 'investigate') {
           targetX = unit.lastKnownX;
           targetZ = unit.lastKnownZ;
@@ -2946,8 +3159,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         const dx = targetX - unit.x;
         const dz = targetZ - unit.z;
         const distTarget = Math.hypot(dx, dz);
+        const reachDist = unit.isCar && targetWp.role === 'rb_circle' ? 1.85 : 2.15;
 
-        if (unit.mode === 'patrol' && distTarget < 2.2) {
+        if (unit.mode === 'patrol' && distTarget < reachDist) {
           unit.wpIdx = (unit.wpIdx + 1) % unit.waypoints.length;
         } else if (unit.mode !== 'patrol' && distTarget < 1.6 && !unit.hasLos) {
           // Look around at last known position before search timer expires
@@ -2955,7 +3169,31 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         }
 
         if (distTarget > 0.35) {
-          const spd = unit.isCar
+          let moveScale = 1.0;
+          let dirX = dx / distTarget;
+          let dirZ = dz / distTarget;
+
+          if (unit.isCar) {
+            if (unit.mode === 'patrol') {
+              moveScale = evaluateTrafficYieldFactor(
+                unit.id,
+                unit.x,
+                unit.z,
+                unit.yaw,
+                targetWp,
+                unit.waitTimer,
+                liveVehicles
+              );
+              unit.waitTimer = moveScale < 0.12 ? unit.waitTimer + dt : 0;
+            } else {
+              unit.waitTimer = 0;
+              const steered = steerAroundRoundaboutIslands(unit.x, unit.z, targetX, targetZ, 1.45);
+              dirX = steered.dirX;
+              dirZ = steered.dirZ;
+            }
+          }
+
+          const baseSpd = unit.isCar
             ? unit.mode === 'chase'
               ? 11.4 + wanted * 0.4
               : unit.mode === 'investigate'
@@ -2966,15 +3204,22 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
               : unit.mode === 'investigate'
                 ? 4.6
                 : 2.8;
-          const res = resolveCircleCollisions(
-            unit.x + (dx / distTarget) * spd * dt,
-            unit.z + (dz / distTarget) * spd * dt,
-            unit.isCar ? 1.4 : 0.5,
-            WORLD_HALF_SIZE - 2
-          );
-          unit.x = res.x;
-          unit.z = res.z;
-          unit.yaw = Math.atan2(dx, dz);
+          const spd = baseSpd * moveScale;
+          if (spd > 0.05) {
+            const res = resolveCircleCollisions(
+              unit.x + dirX * spd * dt,
+              unit.z + dirZ * spd * dt,
+              unit.isCar ? 1.45 : 0.5,
+              WORLD_HALF_SIZE - 2
+            );
+            unit.x = res.x;
+            unit.z = res.z;
+          }
+          const targetYaw = Math.atan2(dirX, dirZ);
+          let yawDiff = targetYaw - unit.yaw;
+          while (yawDiff > Math.PI) yawDiff -= Math.PI * 2;
+          while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
+          unit.yaw += yawDiff * Math.min(1, dt * (unit.isCar ? 9.0 : 12.0));
         }
 
         // Visual feedback on Police Car / Officer + Vision Cone color

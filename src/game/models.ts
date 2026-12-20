@@ -2376,26 +2376,228 @@ export function createTrafficLight(x: number, z: number, rotY: number): TrafficL
   return { group, redLens, yellowLens, greenLens };
 }
 
+export interface RoundaboutBuildOptions {
+  islandRadius: number;
+  roadOuterRadius: number;
+  curbOuterRadius: number;
+  monument: 'fountain' | 'obelisk' | 'garden';
+}
+
 export function createRoundabout(
   x: number,
   z: number,
-  radius: number,
+  radiusOrOpts: number | RoundaboutBuildOptions,
   textures: ProceduralTextures,
-  monument: 'fountain' | 'obelisk' | 'garden'
+  monumentArg: 'fountain' | 'obelisk' | 'garden' = 'fountain'
 ): THREE.Group {
+  const opts: RoundaboutBuildOptions =
+    typeof radiusOrOpts === 'number'
+      ? {
+          islandRadius: Math.max(4.6, radiusOrOpts - 1.5),
+          roadOuterRadius: radiusOrOpts + 4.4,
+          curbOuterRadius: radiusOrOpts + 5.5,
+          monument: monumentArg,
+        }
+      : radiusOrOpts;
+
+  const { islandRadius, roadOuterRadius, curbOuterRadius, monument } = opts;
   const grad = textures.comicGradient;
   const group = new THREE.Group();
   group.position.set(x, 0, z);
 
-  const curbMat = new THREE.MeshToonMaterial({ color: '#e2e8f0', gradientMap: grad });
-  const curb = new THREE.Mesh(new THREE.TorusGeometry(radius, 0.3, 8, 32), curbMat);
-  curb.rotation.x = Math.PI / 2;
-  curb.position.y = 0.15;
-  curb.receiveShadow = true;
-  group.add(curb);
+  // 1. Approach Road Flared Asphalt Aprons (y = 0.028) seamlessly linking 9m streets to circle
+  const flareMat = new THREE.MeshStandardMaterial({
+    color: '#2d3340',
+    roughness: 0.42,
+    metalness: 0.14,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const armAngles = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
+  const armFlareShape = new THREE.Shape();
+  armFlareShape.moveTo(roadOuterRadius - 1.8, -5.6);
+  armFlareShape.lineTo(roadOuterRadius + 4.6, -4.5);
+  armFlareShape.lineTo(roadOuterRadius + 4.6, 4.5);
+  armFlareShape.lineTo(roadOuterRadius - 1.8, 5.6);
+  armFlareShape.closePath();
+  const armFlareGeo = new THREE.ShapeGeometry(armFlareShape);
+  armFlareGeo.rotateX(-Math.PI / 2);
 
-  const apron = new THREE.Mesh(
-    new THREE.RingGeometry(radius * 0.68, radius, 32),
+  for (const ang of armAngles) {
+    const flare = new THREE.Mesh(armFlareGeo, flareMat);
+    flare.rotation.y = ang;
+    flare.position.y = 0.028;
+    flare.receiveShadow = true;
+    group.add(flare);
+  }
+
+  // 2. Circular Roundabout Asphalt Ring with baked CCW markings, edge lines & yield guides
+  const rbRoadMat = new THREE.MeshStandardMaterial({
+    map: textures.roundaboutAsphalt,
+    roughness: 0.36,
+    metalness: 0.14,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  const roadDisk = new THREE.Mesh(new THREE.CircleGeometry(roadOuterRadius, 64), rbRoadMat);
+  roadDisk.rotation.x = -Math.PI / 2;
+  roadDisk.position.y = 0.032;
+  roadDisk.receiveShadow = true;
+  group.add(roadDisk);
+
+  // 3. Curved Outer Sidewalk Corners & Raised Granite Curbs (4 diagonal quadrants)
+  const sidewalkMat = new THREE.MeshStandardMaterial({
+    map: textures.sidewalk,
+    roughness: 0.85,
+    metalness: 0.05,
+  });
+  const outerCurbMat = new THREE.MeshToonMaterial({ color: '#64748b', gradientMap: grad });
+  const quadSpan = Math.PI / 2 - 0.78;
+  for (let q = 0; q < 4; q++) {
+    const startA = q * (Math.PI / 2) + 0.39;
+    const cornerSidewalk = new THREE.Mesh(
+      new THREE.RingGeometry(roadOuterRadius, curbOuterRadius + 0.5, 18, 1, startA, quadSpan),
+      sidewalkMat
+    );
+    cornerSidewalk.rotation.x = -Math.PI / 2;
+    cornerSidewalk.position.y = 0.055;
+    cornerSidewalk.receiveShadow = true;
+    group.add(cornerSidewalk);
+
+    // Raised curved outer curb lip separating roadway from corner sidewalk
+    const curbArc = new THREE.Mesh(
+      new THREE.TorusGeometry(roadOuterRadius + 0.16, 0.16, 6, 18, quadSpan),
+      outerCurbMat
+    );
+    curbArc.rotation.x = -Math.PI / 2;
+    curbArc.rotation.z = startA;
+    curbArc.position.y = 0.10;
+    curbArc.receiveShadow = true;
+    group.add(curbArc);
+  }
+
+  // 4. Four Raised Approach Splitter Islands (Fahrbahnteiler) + Crosswalks + Roundabout Signs
+  const splitterMat = new THREE.MeshToonMaterial({ color: '#cbd5e1', gradientMap: grad });
+  const bollardPoleMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', roughness: 0.35, metalness: 0.25 });
+  const bollardCapMat = new THREE.MeshStandardMaterial({
+    color: '#fef08a',
+    emissive: '#f59e0b',
+    emissiveIntensity: 0.55,
+    roughness: 0.25,
+  });
+  const cwMat = new THREE.MeshStandardMaterial({
+    map: textures.crosswalk,
+    transparent: true,
+    roughness: 0.5,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+  });
+  const postMetalMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.35, metalness: 0.82 });
+  const rbSignMat = new THREE.MeshStandardMaterial({
+    map: textures.roundaboutSign,
+    transparent: true,
+    alphaTest: 0.25,
+    roughness: 0.38,
+    side: THREE.DoubleSide,
+  });
+  const yieldSignMat = new THREE.MeshStandardMaterial({
+    map: textures.yieldSign,
+    transparent: true,
+    alphaTest: 0.25,
+    roughness: 0.38,
+    side: THREE.DoubleSide,
+  });
+
+  const splitterCenterDist = roadOuterRadius + 2.1;
+  const splitterLen = 3.05;
+  for (const ang of armAngles) {
+    const armGroup = new THREE.Group();
+    armGroup.rotation.y = ang;
+
+    // Raised concrete splitter island centered at x = splitterCenterDist along +X local arm
+    const islandBody = new THREE.Mesh(
+      new THREE.BoxGeometry(splitterLen, 0.18, 0.78),
+      splitterMat
+    );
+    islandBody.position.set(splitterCenterDist, 0.09, 0);
+    islandBody.castShadow = true;
+    islandBody.receiveShadow = true;
+    addInkOutline(islandBody, 25);
+    armGroup.add(islandBody);
+
+    // Rounded nose caps at both ends of splitter island
+    for (const endX of [splitterCenterDist - splitterLen / 2, splitterCenterDist + splitterLen / 2]) {
+      const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.39, 0.42, 0.18, 12), splitterMat);
+      cap.position.set(endX, 0.09, 0);
+      cap.receiveShadow = true;
+      armGroup.add(cap);
+    }
+
+    // Illuminated yellow warning bollard facing approaching traffic
+    const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.82, 10), bollardPoleMat);
+    bollard.position.set(splitterCenterDist + 0.9, 0.56, 0);
+    bollard.castShadow = true;
+    addInkOutline(bollard, 24);
+    const bollardTip = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.18, 10), bollardCapMat);
+    bollardTip.position.set(splitterCenterDist + 0.9, 0.88, 0);
+    armGroup.add(bollard, bollardTip);
+
+    // Split pedestrian zebra crosswalks flanking the splitter island
+    for (const laneZ of [-2.55, 2.55]) {
+      const cw = new THREE.Mesh(new THREE.PlaneGeometry(2.5, 3.6), cwMat);
+      cw.rotation.x = -Math.PI / 2;
+      cw.position.set(splitterCenterDist, 0.036, laneZ);
+      armGroup.add(cw);
+    }
+
+    // Roundabout + Yield signpost on the right-hand incoming sidewalk corner
+    // In local arm coords (+X is outward along arm): traffic arriving toward center enters along -X
+    // so right-hand sidewalk for incoming traffic is at z = -5.25 (after rotating by ang)
+    const signX = roadOuterRadius + 1.45;
+    const signZ = -5.25;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.95, 8), postMetalMat);
+    post.position.set(signX, 1.47, signZ);
+    post.castShadow = true;
+    armGroup.add(post);
+
+    // Both signs face outward (+X) so approaching drivers see them clearly
+    const topSign = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.68), rbSignMat);
+    topSign.rotation.y = Math.PI / 2;
+    topSign.position.set(signX + 0.06, 2.75, signZ);
+    const lowSign = new THREE.Mesh(new THREE.PlaneGeometry(0.68, 0.68), yieldSignMat);
+    lowSign.rotation.y = Math.PI / 2;
+    lowSign.position.set(signX + 0.06, 2.02, signZ);
+    armGroup.add(topSign, lowSign);
+
+    group.add(armGroup);
+  }
+
+  // 5. Elevated, Non-Drivable Central Island (0 .. islandRadius)
+  const islandCurbMat = new THREE.MeshToonMaterial({ color: '#e2e8f0', gradientMap: grad });
+  const curbWall = new THREE.Mesh(
+    new THREE.CylinderGeometry(islandRadius, islandRadius + 0.22, 0.44, 48),
+    islandCurbMat
+  );
+  curbWall.position.y = 0.22;
+  curbWall.castShadow = true;
+  curbWall.receiveShadow = true;
+  addInkOutline(curbWall, 26);
+  group.add(curbWall);
+
+  const curbTopRing = new THREE.Mesh(
+    new THREE.TorusGeometry(islandRadius - 0.08, 0.16, 8, 48),
+    new THREE.MeshToonMaterial({ color: '#cbd5e1', gradientMap: grad })
+  );
+  curbTopRing.rotation.x = Math.PI / 2;
+  curbTopRing.position.y = 0.44;
+  curbTopRing.receiveShadow = true;
+  group.add(curbTopRing);
+
+  const innerCobble = new THREE.Mesh(
+    new THREE.RingGeometry(islandRadius * 0.72, islandRadius - 0.06, 40),
     new THREE.MeshToonMaterial({
       map: textures.cobblestone,
       gradientMap: grad,
@@ -2403,80 +2605,128 @@ export function createRoundabout(
       polygonOffsetFactor: -1,
     })
   );
-  apron.rotation.x = -Math.PI / 2;
-  apron.position.y = 0.08;
-  group.add(apron);
+  innerCobble.rotation.x = -Math.PI / 2;
+  innerCobble.position.y = 0.445;
+  innerCobble.receiveShadow = true;
+  group.add(innerCobble);
 
-  const innerR = radius * 0.66;
-  const lawn = new THREE.Mesh(
-    new THREE.CircleGeometry(innerR, 28),
+  const innerGrassR = islandRadius * 0.74;
+  const lawnBase = new THREE.Mesh(
+    new THREE.CylinderGeometry(innerGrassR - 0.12, innerGrassR, 0.14, 36),
     new THREE.MeshToonMaterial({ map: textures.grass, gradientMap: grad })
   );
-  lawn.rotation.x = -Math.PI / 2;
-  lawn.position.y = 0.22;
-  lawn.receiveShadow = true;
-  group.add(lawn);
+  lawnBase.position.y = 0.49;
+  lawnBase.receiveShadow = true;
+  group.add(lawnBase);
 
+  // 4 Reflective Directional Chevron Panels on island perimeter facing incoming traffic
+  const chevronMat = new THREE.MeshStandardMaterial({
+    map: textures.chevronBoard,
+    roughness: 0.35,
+    metalness: 0.15,
+  });
+  for (const ang of armAngles) {
+    const chGroup = new THREE.Group();
+    chGroup.rotation.y = ang;
+    const chPost = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.85, 6), postMetalMat);
+    chPost.position.set(islandRadius - 0.38, 0.72, 0);
+    const chBoard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.38, 1.08), chevronMat);
+    chBoard.position.set(islandRadius - 0.34, 0.96, 0);
+    chBoard.castShadow = true;
+    addInkOutline(chBoard, 24);
+    chGroup.add(chPost, chBoard);
+    group.add(chGroup);
+  }
+
+  // Ornamental Perimeter Shrubs & Flowers on all Roundabouts
+  const shrubMatA = new THREE.MeshToonMaterial({ color: '#16a34a', gradientMap: grad });
+  const shrubMatB = new THREE.MeshToonMaterial({ color: '#22c55e', gradientMap: grad });
+  const flowerColors = ['#ec4899', '#facc15', '#f97316', '#f43f5e'];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
+    const sr = innerGrassR * 0.78;
+    const bush = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 6), i % 2 === 0 ? shrubMatA : shrubMatB);
+    bush.position.set(Math.cos(a) * sr, 0.72, Math.sin(a) * sr);
+    bush.scale.set(1.1, 0.78, 1.1);
+    bush.castShadow = true;
+    group.add(bush);
+
+    const bloom = new THREE.Mesh(
+      new THREE.SphereGeometry(0.22, 6, 5),
+      new THREE.MeshToonMaterial({ color: flowerColors[i % flowerColors.length], gradientMap: grad })
+    );
+    bloom.position.set(Math.cos(a + 0.19) * (sr * 0.92), 0.64, Math.sin(a + 0.19) * (sr * 0.92));
+    group.add(bloom);
+  }
+
+  // 6. Central Island Monument (mounted cleanly on y = 0.54 lawn surface)
   if (monument === 'fountain') {
     const stoneMat = new THREE.MeshToonMaterial({ color: '#f1f5f9', gradientMap: grad });
-    const poolRing = new THREE.Mesh(new THREE.TorusGeometry(innerR * 0.48, 0.24, 8, 22), stoneMat);
+    const poolRing = new THREE.Mesh(new THREE.TorusGeometry(innerGrassR * 0.5, 0.24, 8, 26), stoneMat);
     poolRing.rotation.x = Math.PI / 2;
-    poolRing.position.y = 0.38;
+    poolRing.position.y = 0.68;
+    poolRing.castShadow = true;
     group.add(poolRing);
 
     const water = new THREE.Mesh(
-      new THREE.CircleGeometry(innerR * 0.48, 22),
+      new THREE.CircleGeometry(innerGrassR * 0.5, 24),
       new THREE.MeshToonMaterial({
         color: '#38bdf8',
         emissive: '#0284c7',
-        emissiveIntensity: 0.35,
+        emissiveIntensity: 0.38,
         gradientMap: grad,
       })
     );
     water.rotation.x = -Math.PI / 2;
-    water.position.y = 0.42;
+    water.position.y = 0.72;
     group.add(water);
 
-    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.45, 1.6, 10), stoneMat);
-    stem.position.y = 1.0;
-    const basin2 = new THREE.Mesh(new THREE.CylinderGeometry(1.2, 0.4, 0.4, 12), stoneMat);
-    basin2.position.y = 1.7;
-    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), stoneMat);
-    finial.position.y = 2.05;
+    const stem = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.48, 1.7, 10), stoneMat);
+    stem.position.y = 1.32;
+    stem.castShadow = true;
+    const basin2 = new THREE.Mesh(new THREE.CylinderGeometry(1.25, 0.42, 0.42, 12), stoneMat);
+    basin2.position.y = 2.02;
+    basin2.castShadow = true;
+    const finial = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), stoneMat);
+    finial.position.y = 2.38;
     addInkOutline(stem, 28);
     addInkOutline(basin2, 28);
     group.add(stem, basin2, finial);
   } else if (monument === 'obelisk') {
     const goldMat = new THREE.MeshToonMaterial({ color: '#f59e0b', gradientMap: grad });
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.65, 2.5), new THREE.MeshToonMaterial({ color: '#334155', gradientMap: grad }));
-    plinth.position.y = 0.54;
-    const obelisk = new THREE.Mesh(new THREE.ConeGeometry(0.9, 6.8, 4), goldMat);
+    const plinth = new THREE.Mesh(
+      new THREE.BoxGeometry(2.6, 0.75, 2.6),
+      new THREE.MeshToonMaterial({ color: '#334155', gradientMap: grad })
+    );
+    plinth.position.y = 0.88;
+    plinth.castShadow = true;
+    const obelisk = new THREE.Mesh(new THREE.ConeGeometry(0.95, 7.0, 4), goldMat);
     obelisk.rotation.y = Math.PI / 4;
-    obelisk.position.y = 4.2;
+    obelisk.position.y = 4.65;
     obelisk.castShadow = true;
     addInkOutline(plinth, 24);
     addInkOutline(obelisk, 24);
     group.add(plinth, obelisk);
   } else {
     const flowerBed = new THREE.Mesh(
-      new THREE.TorusGeometry(innerR * 0.55, 0.18, 6, 18),
+      new THREE.TorusGeometry(innerGrassR * 0.56, 0.2, 6, 22),
       new THREE.MeshToonMaterial({ color: '#ec4899', gradientMap: grad })
     );
     flowerBed.rotation.x = Math.PI / 2;
-    flowerBed.position.y = 0.32;
+    flowerBed.position.y = 0.64;
     group.add(flowerBed);
 
     const trunk = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.28, 3.2, 8),
+      new THREE.CylinderGeometry(0.22, 0.34, 3.4, 8),
       new THREE.MeshToonMaterial({ color: '#92400e', gradientMap: grad })
     );
-    trunk.position.y = 1.6;
+    trunk.position.y = 1.9;
     trunk.castShadow = true;
     const foliage = new THREE.Mesh(
-      new THREE.SphereGeometry(1.75, 10, 8),
+      new THREE.SphereGeometry(1.9, 12, 9),
       new THREE.MeshToonMaterial({ color: '#22c55e', gradientMap: grad })
     );
-    foliage.position.y = 3.65;
+    foliage.position.y = 4.05;
     foliage.castShadow = true;
     addInkOutline(trunk, 30);
     addInkOutline(foliage, 38);
@@ -3074,7 +3324,7 @@ export interface FountainJetRig {
 
 export function createFountainJet(x: number, z: number): FountainJetRig {
   const group = new THREE.Group();
-  group.position.set(x, 2.05, z);
+  group.position.set(x, 2.38, z);
 
   const jetMat = new THREE.MeshBasicMaterial({
     color: '#bae6fd',

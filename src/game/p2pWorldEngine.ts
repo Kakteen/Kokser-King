@@ -36,6 +36,18 @@ import {
   startDistrictQuest,
 } from './gameLogic';
 import {
+  cancelMarketListing,
+  completeOrderDelivery,
+  createDefaultMarketDemand,
+  createMarketListing,
+  fluctuateMarketDemand,
+  generateCustomerOrderThread,
+  markCustomerThreadsRead,
+  negotiateCustomerThread,
+  simulateMarketplaceTick,
+  updateMarketListing,
+} from './phoneApps';
+import {
   FURNITURE_CATALOG,
   HOUSE_BY_ID,
   SEED_GROW_CONFIG,
@@ -180,6 +192,7 @@ export function buildInitialSharedWorldState(preset: CityProgressPreset = 'neu')
     factionRelations: base.factionRelations,
     territoryControl: base.territoryControl,
     marketMultiplier: base.marketMultiplier,
+    marketDemand: base.marketDemand ?? createDefaultMarketDemand(),
     npcLoyalty: base.npcLoyalty,
     npcLastDealTime: base.npcLastDealTime,
     stats: base.stats,
@@ -194,6 +207,7 @@ export function buildInitialPlayerWorldState(
   cityProgress: CityProgressPreset
 ): PlayerWorldState {
   const houses = createInitialPlayerHouses();
+  const initialBase = createInitialGameState();
   return {
     userId: user.id,
     username: user.username,
@@ -218,6 +232,9 @@ export function buildInitialPlayerWorldState(
     houseSession: null,
     vehicleId: null,
     ownedVehicles: [],
+    customerChats: initialBase.customerChats ?? [],
+    marketListings: [],
+    marketSales: [],
   };
 }
 
@@ -317,6 +334,10 @@ export function composeGameState(shared: SharedWorldState, player: PlayerWorldSt
     houses: player.houses ?? createInitialPlayerHouses(),
     stats: shared.stats,
     marketMultiplier: shared.marketMultiplier,
+    marketDemand: shared.marketDemand ?? createDefaultMarketDemand(),
+    customerChats: player.customerChats ?? [],
+    marketListings: player.marketListings ?? [],
+    marketSales: player.marketSales ?? [],
     npcLoyalty: shared.npcLoyalty,
     npcLastDealTime: shared.npcLastDealTime,
     soundEnabled: true,
@@ -627,6 +648,62 @@ export class P2PWorldEngine {
         if (permChanged) {
           this.syncVehiclesToAll();
           sharedDirty = true;
+        }
+      }
+
+      // Dynamic market demand + online players' marketplace sales & incoming customer messages
+      if (tickCount % 8 === 0) {
+        if (tickCount % 24 === 0) {
+          s.marketDemand = fluctuateMarketDemand(s.marketDemand);
+          sharedDirty = true;
+        }
+        for (const uid of this.active.onlineUserIds) {
+          const p = this.active.players.get(uid);
+          if (!p || p.role === 'besucher') continue;
+
+          let playerDirty = false;
+          const composed = composeGameState(s, p);
+          const mktRes = simulateMarketplaceTick(composed, now);
+          if (mktRes.salesMade.length > 0 || mktRes.next.marketListings !== composed.marketListings) {
+            this.applyEvaluationsAndWriteBack(p, mktRes.next);
+            playerDirty = true;
+            if (mktRes.salesMade.length > 0) {
+              sharedDirty = true;
+              for (const sale of mktRes.salesMade) {
+                this.callbacks.emitToastToUser(
+                  this.active.world.id,
+                  uid,
+                  `Verkaufsmarkt: ${sale.quantitySold}× ${ITEMS[sale.itemId]?.name ?? sale.itemId} an ${sale.buyerName} verkauft (+$${sale.totalEarned})!`,
+                  'success'
+                );
+              }
+            }
+          }
+
+          if (tickCount % 16 === 0) {
+            const curChats = p.customerChats ?? [];
+            const activeChatsCount = curChats.filter(
+              (c) => c.status === 'pending' || c.status === 'negotiating'
+            ).length;
+            if (activeChatsCount < 4 && Math.random() < 0.45) {
+              const latestGs = composeGameState(s, p);
+              const generated = generateCustomerOrderThread(latestGs, now);
+              if (generated) {
+                p.customerChats = [generated, ...curChats].slice(0, 20);
+                playerDirty = true;
+                this.callbacks.emitToastToUser(
+                  this.active.world.id,
+                  uid,
+                  `Neue Kunden-Nachricht von ${generated.npcName} (${generated.quantity}× ${ITEMS[generated.itemId]?.name ?? generated.itemId})`,
+                  'info'
+                );
+              }
+            }
+          }
+
+          if (playerDirty) {
+            this.callbacks.emitPlayerSync(this.active.world.id, uid, p);
+          }
         }
       }
 
@@ -1223,6 +1300,7 @@ export class P2PWorldEngine {
       factionRelations: current.factionRelations,
       territoryControl: nextSharedControl,
       marketMultiplier: current.marketMultiplier,
+      marketDemand: current.marketDemand ?? this.active.shared.marketDemand,
       npcLoyalty: current.npcLoyalty,
       npcLastDealTime: current.npcLastDealTime,
       stats: current.stats,
@@ -1237,6 +1315,9 @@ export class P2PWorldEngine {
     player.upgrades = { ...current.upgrades };
     player.districtQuests = current.districtQuests ?? player.districtQuests;
     player.houses = current.houses ?? player.houses;
+    player.customerChats = current.customerChats ?? player.customerChats ?? [];
+    player.marketListings = current.marketListings ?? player.marketListings ?? [];
+    player.marketSales = current.marketSales ?? player.marketSales ?? [];
     this.active.shared.worldHouses = rebuildWorldHouses(this.active.players);
     const m = this.active.members.get(player.userId);
     if (m) m.level = player.level;
@@ -1558,23 +1639,20 @@ export class P2PWorldEngine {
 
       case 'deliver_order': {
         const ord = s.orders.find((o) => o.id === action.orderId);
-        if (!ord) return;
-        if ((player.backpack[ord.itemId] ?? 0) < ord.quantity) {
-          notifyUser('Nicht genug Ware für diesen Auftrag.', 'warn');
+        if (!ord) {
+          notifyUser('Auftrag existiert nicht mehr oder wurde bereits geliefert.', 'warn');
           return;
         }
-        let next: GameState = {
-          ...gs,
-          cash: gs.cash + ord.offerTotal,
-          backpack: removePack(gs.backpack, ord.itemId, ord.quantity),
-          orders: gs.orders.filter((o) => o.id !== ord.id),
-          stats: {
-            ...gs.stats,
-            dealsCompleted: gs.stats.dealsCompleted + 1,
-            totalCashEarned: gs.stats.totalCashEarned + ord.offerTotal,
-          },
-        };
-        next = awardXp(next, 35).next;
+        if (ord.ownerUserId && ord.ownerUserId !== userId) {
+          notifyUser('Dieser persönliche Handy-Auftrag gehört einem anderen Spieler.', 'warn');
+          return;
+        }
+        const delivRes = completeOrderDelivery(gs, action.orderId, Date.now());
+        if (!delivRes.ok) {
+          notifyUser(delivRes.error ?? 'Auftrag konnte nicht ausgeliefert werden.', 'warn');
+          return;
+        }
+        const next = delivRes.next;
         if (next.orders.length < 3) {
           const generated = generateDynamicOrder(next);
           if (generated) next.orders.push(generated);
@@ -2085,6 +2163,86 @@ export class P2PWorldEngine {
         rec.permissions = rec.permissions.filter((perm) => perm.granteeUserId !== action.granteeUserId);
         this.syncVehiclesToAll();
         notifyUser(`Schlüsselfreigabe entzogen.`, 'info');
+        syncBoth();
+        break;
+      }
+
+      case 'respond_customer_chat': {
+        const res = negotiateCustomerThread(
+          gs,
+          action.threadId,
+          {
+            action: action.action,
+            proposedTotal: action.proposedTotal,
+            proposedHour: action.proposedHour,
+          },
+          Date.now()
+        );
+        if (!res.ok) {
+          notifyUser(res.feedback, 'warn');
+          return;
+        }
+        const next = res.next;
+        if (res.order) {
+          res.order.ownerUserId = userId;
+        }
+        this.applyEvaluationsAndWriteBack(player, next);
+        notifyUser(
+          res.feedback,
+          res.outcome === 'accepted' ? 'success' : res.outcome === 'failed' ? 'warn' : 'info'
+        );
+        syncBoth();
+        break;
+      }
+
+      case 'mark_customer_chats_read': {
+        const updated = markCustomerThreadsRead(gs, action.threadId);
+        player.customerChats = updated.customerChats ?? [];
+        this.callbacks.emitPlayerSync(wid, userId, player);
+        break;
+      }
+
+      case 'create_market_listing': {
+        const res = createMarketListing(gs, action.itemId, action.quantity, action.unitPrice, Date.now());
+        if (!res.ok) {
+          notifyUser(res.error ?? 'Angebot konnte nicht erstellt werden.', 'warn');
+          return;
+        }
+        this.applyEvaluationsAndWriteBack(player, res.next);
+        notifyUser(
+          `Angebot eingestellt: ${action.quantity}× ${ITEMS[action.itemId]?.name ?? action.itemId} für $${action.unitPrice}/Stk.`,
+          'success'
+        );
+        syncBoth();
+        break;
+      }
+
+      case 'update_market_listing': {
+        const res = updateMarketListing(
+          gs,
+          action.listingId,
+          action.remainingQuantity,
+          action.unitPrice,
+          Date.now()
+        );
+        if (!res.ok) {
+          notifyUser(res.error ?? 'Angebot konnte nicht aktualisiert werden.', 'warn');
+          return;
+        }
+        this.applyEvaluationsAndWriteBack(player, res.next);
+        notifyUser('Angebot im Verkaufsmarkt aktualisiert.', 'info');
+        syncBoth();
+        break;
+      }
+
+      case 'cancel_market_listing': {
+        const res = cancelMarketListing(gs, action.listingId, Date.now());
+        if (!res.ok) {
+          notifyUser(res.error ?? 'Angebot konnte nicht zurückgezogen werden.', 'warn');
+          return;
+        }
+        this.applyEvaluationsAndWriteBack(player, res.next);
+        notifyUser('Angebot zurückgezogen — Restbestand wieder im Rucksack.', 'info');
         syncBoth();
         break;
       }

@@ -16,6 +16,8 @@ import {
   Unlock,
   Home,
   MapPin,
+  MessageSquare,
+  Store,
 } from 'lucide-react';
 import { HOUSES } from '../game/housesData';
 import {
@@ -47,9 +49,20 @@ import {
 } from '../game/gameLogic';
 import { isIllegalDealerSeed } from '../game/housesData';
 import { DistrictId, FactionId, GameState, MinimapEntity } from '../game/types';
+import { formatGameHour } from '../game/phoneApps';
 import { CityMapPanel } from './CityMapPanel';
+import { PhoneMarketApp } from './PhoneMarketApp';
+import { PhoneMessagesApp } from './PhoneMessagesApp';
 
-export type TabletTab = 'orders' | 'factions' | 'empire' | 'inventory' | 'shop' | 'map';
+export type TabletTab =
+  | 'messages'
+  | 'marketplace'
+  | 'orders'
+  | 'factions'
+  | 'empire'
+  | 'inventory'
+  | 'shop'
+  | 'map';
 
 interface SimulatorTabletProps {
   activeTab: TabletTab;
@@ -77,6 +90,16 @@ interface SimulatorTabletProps {
   onToggleSound: () => void;
   onFastTravel: (x: number, z: number) => void;
   onOpenHouseModal?: (houseId: string) => void;
+  onRespondCustomerChat: (
+    threadId: string,
+    action: 'accept' | 'counter' | 'decline',
+    proposedTotal?: number,
+    proposedHour?: number
+  ) => void;
+  onMarkCustomerChatsRead: (threadId?: string) => void;
+  onCreateMarketListing: (itemId: string, quantity: number, unitPrice: number) => void;
+  onUpdateMarketListing: (listingId: string, remainingQuantity: number, unitPrice: number) => void;
+  onCancelMarketListing: (listingId: string) => void;
 }
 
 export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
@@ -105,13 +128,32 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
   onToggleSound,
   onFastTravel,
   onOpenHouseModal,
+  onRespondCustomerChat,
+  onMarkCustomerChatsRead,
+  onCreateMarketListing,
+  onUpdateMarketListing,
+  onCancelMarketListing,
 }) => {
   const backpackUsed = getBackpackCount(state.backpack);
   const backpackCap = getBackpackCapacity(state);
   const { passiveIncome, dealerIncome, territoryTribute } = getOwnedPropertyTotalIncome(state);
   const activeMission = MISSIONS[state.activeMissionIndex];
+  const unreadMessagesCount = (state.customerChats ?? []).filter((c) => c.unread).length;
+  const activeMarketCount = (state.marketListings ?? []).filter(
+    (l) => l.status === 'active' && l.remainingQuantity > 0
+  ).length;
 
   const tabs: { id: TabletTab; label: string; icon: React.ReactNode }[] = [
+    {
+      id: 'messages',
+      label: unreadMessagesCount > 0 ? `Nachrichten (${unreadMessagesCount})` : 'Nachrichten',
+      icon: <MessageSquare className="h-4 w-4" />,
+    },
+    {
+      id: 'marketplace',
+      label: activeMarketCount > 0 ? `Verkaufsmarkt (${activeMarketCount})` : 'Verkaufsmarkt',
+      icon: <Store className="h-4 w-4" />,
+    },
     { id: 'orders', label: 'Aufträge & NPCs', icon: <ClipboardList className="h-4 w-4" /> },
     { id: 'factions', label: 'Benzie-Kartell & Gebiete', icon: <Skull className="h-4 w-4" /> },
     { id: 'empire', label: 'Häuser & Geschäfte', icon: <Briefcase className="h-4 w-4" /> },
@@ -177,6 +219,26 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
 
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-5">
+          {/* TAB A: CUSTOMER MESSAGES & NEGOTIATION */}
+          {activeTab === 'messages' && (
+            <PhoneMessagesApp
+              state={state}
+              onRespondChat={onRespondCustomerChat}
+              onMarkRead={onMarkCustomerChatsRead}
+              onOpenOrdersOrMap={(t) => setActiveTab(t)}
+            />
+          )}
+
+          {/* TAB B: PLAYER SALES MARKETPLACE */}
+          {activeTab === 'marketplace' && (
+            <PhoneMarketApp
+              state={state}
+              onCreateListing={onCreateMarketListing}
+              onUpdateListing={onUpdateMarketListing}
+              onCancelListing={onCancelMarketListing}
+            />
+          )}
+
           {/* TAB 1: MISSIONS, ORDERS & NPC SCHEDULES */}
           {activeTab === 'orders' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -235,9 +297,23 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                         <div>
                           <div className="font-semibold text-zinc-100">
                             {ord.npcName} · {DISTRICTS[ord.district].name}
+                            {ord.fromChatId ? (
+                              <span className="ml-1.5 text-[11px] font-medium text-emerald-400">
+                                · Kunden-Chat
+                              </span>
+                            ) : null}
                           </div>
                           <div className="mt-0.5 text-zinc-400">
-                            Bestellung: <span className="text-emerald-400">{ord.quantity}x {ITEMS[ord.itemId]?.name}</span>
+                            Bestellung:{' '}
+                            <span className="text-emerald-400">
+                              {ord.quantity}x {ITEMS[ord.itemId]?.name}
+                            </span>
+                            {(ord.agreedHour ?? ord.desiredHour) !== undefined && (
+                              <span className="font-mono-num text-sky-300">
+                                {' '}
+                                · Lieferzeit {formatGameHour(ord.agreedHour ?? ord.desiredHour ?? 18)} Uhr
+                              </span>
+                            )}
                           </div>
                           <div className="font-mono-num mt-1 font-bold text-amber-400">
                             Payout: ${ord.offerTotal}

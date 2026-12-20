@@ -224,6 +224,87 @@ export interface DynamicOrder {
   expiresAtDayTime: number;
   pickupX: number;
   pickupZ: number;
+  desiredHour?: number;
+  agreedHour?: number;
+  fromChatId?: string;
+  ownerUserId?: string;
+}
+
+export type CustomerPersonality = 'spender' | 'bargain_hunter' | 'impatient' | 'loyal' | 'vip';
+
+export type CustomerOrderThreadStatus =
+  | 'pending'
+  | 'negotiating'
+  | 'accepted'
+  | 'rejected'
+  | 'failed'
+  | 'completed'
+  | 'expired';
+
+export interface CustomerChatMessage {
+  id: string;
+  sender: 'customer' | 'player' | 'system';
+  text: string;
+  createdAt: number;
+  proposedTotal?: number;
+  proposedHour?: number;
+}
+
+export interface CustomerOrderThread {
+  id: string;
+  npcId: string;
+  npcName: string;
+  npcRole: string;
+  district: DistrictId;
+  shirtColor: string;
+  hairColor: string;
+  personality: CustomerPersonality;
+  itemId: string;
+  quantity: number;
+  initialOfferTotal: number;
+  currentOfferTotal: number;
+  maxBudgetTotal: number;
+  desiredHour: number;
+  currentHour: number;
+  status: CustomerOrderThreadStatus;
+  negotiationHint: string;
+  patienceLeft: number;
+  maxPatience: number;
+  unread: boolean;
+  createdAt: number;
+  updatedAt: number;
+  orderId?: string;
+  messages: CustomerChatMessage[];
+}
+
+export type MarketListingStatus = 'active' | 'sold_out' | 'cancelled';
+
+export interface MarketListing {
+  id: string;
+  itemId: string;
+  initialQuantity: number;
+  remainingQuantity: number;
+  unitPrice: number;
+  status: MarketListingStatus;
+  interestLevel: 'hoch' | 'normal' | 'niedrig' | 'zu_teuer';
+  interestLabel: string;
+  viewsCount: number;
+  rejectionsCount: number;
+  lastInterestAt?: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MarketSaleRecord {
+  id: string;
+  listingId: string;
+  itemId: string;
+  quantitySold: number;
+  unitPrice: number;
+  totalEarned: number;
+  buyerNpcId: string;
+  buyerName: string;
+  soldAt: number;
 }
 
 export interface MissionDef {
@@ -367,6 +448,10 @@ export interface GameState {
   districtQuests: Record<DistrictId, DistrictQuestProgress>;
   stats: GameStats;
   marketMultiplier: Record<string, number>;
+  marketDemand?: Record<string, number>;
+  customerChats?: CustomerOrderThread[];
+  marketListings?: MarketListing[];
+  marketSales?: MarketSaleRecord[];
   npcLoyalty: Record<string, number>;
   npcLastDealTime: Record<string, number>;
   soundEnabled: boolean;

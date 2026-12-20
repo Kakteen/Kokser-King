@@ -1,10 +1,13 @@
 import type {
   ActiveBatch,
+  CustomerOrderThread,
   DistrictId,
   DistrictQuestProgress,
   DynamicOrder,
   FactionId,
   GameStats,
+  MarketListing,
+  MarketSaleRecord,
   OwnedPropertyState,
   PlacedFurnitureItem,
   PlayerHouseState,
@@ -148,6 +151,7 @@ export interface SharedWorldState {
   factionRelations: Record<FactionId, number>;
   territoryControl: Record<DistrictId, TerritoryControlState>;
   marketMultiplier: Record<string, number>;
+  marketDemand?: Record<string, number>;
   npcLoyalty: Record<string, number>;
   npcLastDealTime: Record<string, number>;
   stats: GameStats;
@@ -178,6 +182,9 @@ export interface PlayerWorldState {
   houseSession: { houseId: string; ownerUserId: string } | null;
   vehicleId: string | null;
   ownedVehicles?: OwnedVehicleRecord[];
+  customerChats?: CustomerOrderThread[];
+  marketListings?: MarketListing[];
+  marketSales?: MarketSaleRecord[];
 }
 
 export interface RemotePlayerPresence {
@@ -270,6 +277,17 @@ export type WorldActionPayload =
   | { type: 'sell_vehicle'; vehicleId: string }
   | { type: 'grant_vehicle_key'; vehicleId: string; granteeUserId: string; durationMs: number | null }
   | { type: 'revoke_vehicle_key'; vehicleId: string; granteeUserId: string }
+  | {
+      type: 'respond_customer_chat';
+      threadId: string;
+      action: 'accept' | 'counter' | 'decline';
+      proposedTotal?: number;
+      proposedHour?: number;
+    }
+  | { type: 'mark_customer_chats_read'; threadId?: string }
+  | { type: 'create_market_listing'; itemId: string; quantity: number; unitPrice: number }
+  | { type: 'update_market_listing'; listingId: string; remainingQuantity: number; unitPrice: number }
+  | { type: 'cancel_market_listing'; listingId: string }
   | { type: 'manual_save' }
   | { type: 'cheat_command'; command: 'give_cash' | 'unlock_all' | 'clear_heat' | 'add_xp'; amount?: number };
 

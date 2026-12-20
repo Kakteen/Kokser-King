@@ -1,6 +1,7 @@
 import { DISTRICTS, PROPERTIES, WORLD_HALF_SIZE, getDistrictAt } from './gameData';
 import { HOUSES } from './housesData';
 import { DEALERSHIP_WALL_COLLIDERS } from './vehiclesData';
+import { resolveRoundaboutObstacleCollisions } from './roundabouts';
 import { DistrictId, FactionId } from './types';
 
 export interface CityBuilding {
@@ -418,10 +419,10 @@ export const POLICE_PATROL_ROUTES: PolicePatrolRoute[] = [
     id: 'cop_foot_downtown_s',
     isCar: false,
     waypoints: [
-      { x: -8, z: -8 },
-      { x: -40, z: -8 },
-      { x: -40, z: -40 },
-      { x: -8, z: -40 },
+      { x: -10, z: -10 },
+      { x: -34, z: -10 },
+      { x: -34, z: -34 },
+      { x: -10, z: -34 },
     ],
   },
   {
@@ -438,9 +439,9 @@ export const POLICE_PATROL_ROUTES: PolicePatrolRoute[] = [
     id: 'cop_foot_vorstadt',
     isCar: false,
     waypoints: [
-      { x: -148, z: -52 },
-      { x: -184, z: -52 },
-      { x: -184, z: -98 },
+      { x: -148, z: -56 },
+      { x: -175, z: -56 },
+      { x: -175, z: -98 },
       { x: -148, z: -98 },
     ],
   },
@@ -468,10 +469,10 @@ export const POLICE_PATROL_ROUTES: PolicePatrolRoute[] = [
     id: 'cop_foot_geschaeft',
     isCar: false,
     waypoints: [
-      { x: 8, z: -8 },
-      { x: 40, z: -8 },
-      { x: 40, z: -40 },
-      { x: 8, z: -40 },
+      { x: 10, z: -10 },
+      { x: 34, z: -10 },
+      { x: 34, z: -34 },
+      { x: 10, z: -34 },
     ],
   },
   {
@@ -681,6 +682,10 @@ export function resolveCircleCollisions(
       }
     }
   }
+  const rbResolved = resolveRoundaboutObstacleCollisions(nx, nz, radius);
+  nx = rbResolved.x;
+  nz = rbResolved.z;
+
   return { x: nx, z: nz };
 }
 
@@ -691,9 +696,15 @@ export function resolvePlayerMovement(
   targetZ: number,
   radius: number,
   _unlockedMap: Record<DistrictId, boolean>
-): { x: number; z: number; blockedByDistrict: DistrictId | null } {
+): { x: number; z: number; blockedByDistrict: DistrictId | null; hitRoundaboutIsland?: boolean } {
+  const rbBefore = resolveRoundaboutObstacleCollisions(targetX, targetZ, radius);
   const res = resolveCircleCollisions(targetX, targetZ, radius, WORLD_HALF_SIZE - 2);
-  return { x: res.x, z: res.z, blockedByDistrict: null };
+  return {
+    x: res.x,
+    z: res.z,
+    blockedByDistrict: null,
+    hitRoundaboutIsland: rbBefore.hitIsland !== null,
+  };
 }
 
 function rayIntersectAabb3D(

@@ -112,6 +112,17 @@ import {
   startDistrictQuest,
 } from './game/gameLogic';
 import {
+  cancelMarketListing,
+  completeOrderDelivery,
+  createDefaultMarketDemand,
+  createMarketListing,
+  generateCustomerOrderThread,
+  markCustomerThreadsRead,
+  negotiateCustomerThread,
+  simulateMarketplaceTick,
+  updateMarketListing,
+} from './game/phoneApps';
+import {
   multiplayerClient,
   type ChatMessageEntry,
   type FriendEntry,
@@ -287,6 +298,10 @@ function mergeWorldToGameState(
     factionRelations: shared.factionRelations,
     territoryControl: mergedTerritoryControl,
     marketMultiplier: shared.marketMultiplier,
+    marketDemand: shared.marketDemand ?? prev.marketDemand ?? createDefaultMarketDemand(),
+    customerChats: player.customerChats ?? prev.customerChats ?? [],
+    marketListings: player.marketListings ?? prev.marketListings ?? [],
+    marketSales: player.marketSales ?? prev.marketSales ?? [],
     npcLoyalty: shared.npcLoyalty,
     npcLastDealTime: shared.npcLastDealTime,
     stats: shared.stats,
@@ -885,6 +900,42 @@ export default function App() {
           }
         }
 
+        // Simulate dynamic customer marketplace purchases & demand fluctuations
+        if (autosaveTick % 10 === 0) {
+          const mktRes = simulateMarketplaceTick(next, now, {
+            fluctuateDemand: autosaveTick % 30 === 0,
+          });
+          next = mktRes.next;
+          if (mktRes.salesMade.length > 0) {
+            soundEngine.playCash();
+            for (const sale of mktRes.salesMade) {
+              pushToast(
+                `Verkaufsmarkt: ${sale.quantitySold}× ${ITEMS[sale.itemId]?.name ?? sale.itemId} an ${sale.buyerName} verkauft (+$${sale.totalEarned})!`,
+                'success'
+              );
+            }
+          }
+        }
+
+        // Generate dynamic incoming customer messages with orders & price expectations
+        if (autosaveTick % 16 === 0) {
+          const curChats = next.customerChats ?? [];
+          const openCount = curChats.filter(
+            (c) => c.status === 'pending' || c.status === 'negotiating'
+          ).length;
+          if (openCount < 4 && Math.random() < 0.45) {
+            const generated = generateCustomerOrderThread(next, now);
+            if (generated) {
+              next.customerChats = [generated, ...curChats].slice(0, 20);
+              soundEngine.playClick();
+              pushToast(
+                `Neue Kunden-Nachricht von ${generated.npcName} (${generated.quantity}× ${ITEMS[generated.itemId]?.name ?? generated.itemId})`,
+                'info'
+              );
+            }
+          }
+        }
+
         next.wantedStars = Math.min(5, Math.floor(next.heat / 20));
         return next;
       });
@@ -1283,7 +1334,11 @@ export default function App() {
     (orderId: string) => {
       const cur = gameStateRef.current;
       const ord = cur.orders.find((o) => o.id === orderId);
-      if (!ord) return;
+      if (!ord) {
+        pushToast('Dieser Auftrag wurde bereits ausgeliefert.', 'info');
+        setActiveInteraction(null);
+        return;
+      }
       if (!isDistrictBusinessUnlocked(cur, ord.district)) {
         soundEngine.playAlert();
         pushToast(getDistrictNoInfluenceMessage(ord.district), 'warn');
@@ -1295,23 +1350,158 @@ export default function App() {
         setActiveInteraction(null);
         return;
       }
-      if ((cur.backpack[ord.itemId] ?? 0) < ord.quantity) return;
+      if ((cur.backpack[ord.itemId] ?? 0) < ord.quantity) {
+        soundEngine.playAlert();
+        pushToast(`Du benötigst ${ord.quantity}× ${ITEMS[ord.itemId]?.name ?? ord.itemId}.`, 'warn');
+        return;
+      }
       soundEngine.playCash();
-      commitState((prev) => {
-        let next = removeItemFromBackpack(prev, ord.itemId, ord.quantity);
-        next = {
-          ...next,
-          cash: next.cash + ord.offerTotal,
-          orders: next.orders.filter((o) => o.id !== orderId),
-          heat: Math.min(100, next.heat + 8),
-          stats: { ...next.stats, dealsCompleted: next.stats.dealsCompleted + 1, totalCashEarned: next.stats.totalCashEarned + ord.offerTotal },
-        };
-        return awardXp(next, 55 * ord.quantity).next;
-      });
+      commitState((prev) => completeOrderDelivery(prev, orderId, Date.now()).next);
       pushToast(`Auftrag für ${ord.npcName} geliefert: +$${ord.offerTotal}!`, 'success');
       suspiciousPulseRef.current = { at: performance.now(), severity: 28, label: 'Polizei hat die Übergabe beobachtet!' };
       window.setTimeout(() => triggerAutoSaveRef.current?.('Auftrag geliefert'), 100);
       setActiveInteraction(null);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleRespondCustomerChat = useCallback(
+    (
+      threadId: string,
+      action: 'accept' | 'counter' | 'decline',
+      proposedTotal?: number,
+      proposedHour?: number
+    ) => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'respond_customer_chat',
+          threadId,
+          action,
+          proposedTotal,
+          proposedHour,
+        });
+        return;
+      }
+      const res = negotiateCustomerThread(
+        gameStateRef.current,
+        threadId,
+        { action, proposedTotal, proposedHour },
+        Date.now()
+      );
+      if (!res.ok) {
+        soundEngine.playAlert();
+        pushToast(res.feedback, 'warn');
+        return;
+      }
+      if (res.outcome === 'accepted') soundEngine.playCash();
+      else if (res.outcome === 'failed') soundEngine.playAlert();
+      else soundEngine.playClick();
+      commitState((prev) =>
+        negotiateCustomerThread(prev, threadId, { action, proposedTotal, proposedHour }, Date.now()).next
+      );
+      pushToast(
+        res.feedback,
+        res.outcome === 'accepted' ? 'success' : res.outcome === 'failed' ? 'warn' : 'info'
+      );
+      if (res.outcome === 'accepted') {
+        window.setTimeout(() => triggerAutoSaveRef.current?.('Kundenauftrag angenommen'), 100);
+      }
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleMarkCustomerChatsRead = useCallback(
+    (threadId?: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'mark_customer_chats_read', threadId });
+        return;
+      }
+      commitState((prev) => markCustomerThreadsRead(prev, threadId));
+    },
+    [commitState, isMultiplayer]
+  );
+
+  const handleCreateMarketListing = useCallback(
+    (itemId: string, quantity: number, unitPrice: number) => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'create_market_listing',
+          itemId,
+          quantity,
+          unitPrice,
+        });
+        return;
+      }
+      const res = createMarketListing(gameStateRef.current, itemId, quantity, unitPrice, Date.now());
+      if (!res.ok) {
+        soundEngine.playAlert();
+        pushToast(res.error ?? 'Angebot konnte nicht erstellt werden.', 'warn');
+        return;
+      }
+      soundEngine.playClick();
+      commitState((prev) => createMarketListing(prev, itemId, quantity, unitPrice, Date.now()).next);
+      pushToast(
+        `Im Verkaufsmarkt eingestellt: ${quantity}× ${ITEMS[itemId]?.name ?? itemId} für $${unitPrice}/Stk.`,
+        'success'
+      );
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Angebot erstellt'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleUpdateMarketListing = useCallback(
+    (listingId: string, remainingQuantity: number, unitPrice: number) => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'update_market_listing',
+          listingId,
+          remainingQuantity,
+          unitPrice,
+        });
+        return;
+      }
+      const res = updateMarketListing(
+        gameStateRef.current,
+        listingId,
+        remainingQuantity,
+        unitPrice,
+        Date.now()
+      );
+      if (!res.ok) {
+        soundEngine.playAlert();
+        pushToast(res.error ?? 'Angebot konnte nicht aktualisiert werden.', 'warn');
+        return;
+      }
+      soundEngine.playClick();
+      commitState(
+        (prev) => updateMarketListing(prev, listingId, remainingQuantity, unitPrice, Date.now()).next
+      );
+      pushToast('Marktangebot aktualisiert.', 'info');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Angebot bearbeitet'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleCancelMarketListing = useCallback(
+    (listingId: string) => {
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({ type: 'cancel_market_listing', listingId });
+        return;
+      }
+      const res = cancelMarketListing(gameStateRef.current, listingId, Date.now());
+      if (!res.ok) {
+        soundEngine.playAlert();
+        pushToast(res.error ?? 'Angebot konnte nicht zurückgezogen werden.', 'warn');
+        return;
+      }
+      soundEngine.playClick();
+      commitState((prev) => cancelMarketListing(prev, listingId, Date.now()).next);
+      pushToast('Angebot zurückgezogen — Restware wieder im Rucksack.', 'info');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Angebot zurückgezogen'), 100);
     },
     [commitState, isMultiplayer, pushToast]
   );
@@ -3398,8 +3588,31 @@ export default function App() {
             <span>
               Rucksack {getBackpackCount(gameState.backpack)}/{getBackpackCapacity(gameState)}
             </span>
-            {!viewport.isCompactPhone && (
+              {!viewport.isCompactPhone && (
               <>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('messages');
+                    setTabletOpen(true);
+                  }}
+                  className="text-emerald-300 underline decoration-emerald-400/50 hover:text-white"
+                >
+                  Nachrichten
+                  {(gameState.customerChats ?? []).filter((c) => c.unread).length > 0
+                    ? ` (${(gameState.customerChats ?? []).filter((c) => c.unread).length})`
+                    : ''}
+                </button>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('marketplace');
+                    setTabletOpen(true);
+                  }}
+                  className="text-sky-300 underline decoration-sky-400/50 hover:text-white"
+                >
+                  Verkaufsmarkt
+                </button>
                 <span>·</span>
                 <button
                   onClick={() => {
@@ -3468,12 +3681,13 @@ export default function App() {
               const isSelected = selectedSlot === slotIdx;
               const slotSize = isTouchMode ? (viewport.isCompactPhone ? 'h-10 w-10' : 'h-11 w-11') : 'h-14 w-14';
               if (slotIdx === 0) {
+                const unreadMsgs = (gameState.customerChats ?? []).filter((c) => c.unread).length;
                 return (
                   <button
                     key={slotIdx}
                     onClick={() => {
                       setSelectedSlot(0);
-                      setTabletTab('orders');
+                      setTabletTab(unreadMsgs > 0 ? 'messages' : 'orders');
                       setTabletOpen(true);
                     }}
                     title="Smartphone / Tablet öffnen (1 oder Tab)"
@@ -3485,6 +3699,11 @@ export default function App() {
                       }`}
                     >
                       <Smartphone className={isTouchMode ? 'h-5 w-5 text-sky-400' : 'h-7 w-7 text-sky-400'} />
+                      {unreadMsgs > 0 && (
+                        <span className="font-mono-num absolute -right-1 -top-1 flex h-4 min-w-4 items-center justify-center rounded bg-emerald-500 px-1 text-[10px] font-bold text-zinc-950 shadow">
+                          {unreadMsgs}
+                        </span>
+                      )}
                     </div>
                     {!isTouchMode && (
                       <span className="font-mono-num mt-0.5 text-[11px] font-bold text-white drop-shadow">
@@ -3786,6 +4005,11 @@ export default function App() {
           onStartDistrictQuest={handleStartDistrictQuest}
           onDefeatDistrictBenzie={handleDefeatDistrictBenzie}
           onOpenHouseModal={(hid) => setActiveHouseModalId(hid)}
+          onRespondCustomerChat={handleRespondCustomerChat}
+          onMarkCustomerChatsRead={handleMarkCustomerChatsRead}
+          onCreateMarketListing={handleCreateMarketListing}
+          onUpdateMarketListing={handleUpdateMarketListing}
+          onCancelMarketListing={handleCancelMarketListing}
           onManualSave={handleManualSave}
           onResetSave={() => {
             if (isMultiplayer) {

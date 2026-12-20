@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Compass, HelpCircle, Maximize2, Minimize2 } from 'lucide-react';
 import { ALL_BUILDINGS, ROADS } from '../game/cityLayout';
+import { ROUNDABOUTS as WORLD_ROUNDABOUTS } from '../game/roundabouts';
 import {
   DISTRICTS,
   DISTRICT_ORDER,
@@ -19,12 +20,13 @@ interface MinimapProps {
   size?: number;
 }
 
-const ROUNDABOUTS: [number, number, string][] = [
-  [-46, -46, '#0ea5e9'],
-  [46, -46, '#facc15'],
-  [-190, -46, '#22c55e'],
-  [190, 46, '#0ea5e9'],
-];
+const ROUNDABOUT_MARKERS: [number, number, number, number, string][] = WORLD_ROUNDABOUTS.map((rb) => [
+  rb.x,
+  rb.z,
+  rb.roadOuterRadius,
+  rb.islandRadius,
+  rb.monument === 'fountain' ? '#0ea5e9' : rb.monument === 'garden' ? '#22c55e' : '#facc15',
+]);
 
 const DISTRICT_SHORT_LABELS: Record<DistrictId, string> = {
   downtown: 'DT',
@@ -205,10 +207,10 @@ export const Minimap: React.FC<MinimapProps> = ({
       if (tl.x + rw + 2 < 0 || tl.x - 2 > displaySize || tl.y + rd + 2 < 0 || tl.y - 2 > displaySize) continue;
       ctx.fillRect(tl.x - 1.2, tl.y - 1.2, rw + 2.4, rd + 2.4);
     }
-    for (const [rx, rz] of ROUNDABOUTS) {
+    for (const [rx, rz, outerR] of ROUNDABOUT_MARKERS) {
       const rp = toPx(rx, rz);
       ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(3.8, 8.6 * scale) + 1.2, 0, Math.PI * 2);
+      ctx.arc(rp.x, rp.y, Math.max(4.4, outerR * scale) + 1.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -238,19 +240,19 @@ export const Minimap: React.FC<MinimapProps> = ({
     }
     ctx.restore();
 
-    // Roundabouts
-    for (const [rx, rz, col] of ROUNDABOUTS) {
+    // Roundabouts (Kreisverkehre with elevated non-drivable center islands)
+    for (const [rx, rz, outerR, innerR, col] of ROUNDABOUT_MARKERS) {
       const rp = toPx(rx, rz);
       if (rp.x < -16 || rp.x > displaySize + 16 || rp.y < -16 || rp.y > displaySize + 16) continue;
       ctx.fillStyle = '#64748b';
       ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(3.2, 8.2 * scale), 0, Math.PI * 2);
+      ctx.arc(rp.x, rp.y, Math.max(4.0, outerR * scale), 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = col;
       ctx.strokeStyle = '#0f172a';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.arc(rp.x, rp.y, Math.max(1.8, 4.2 * scale), 0, Math.PI * 2);
+      ctx.arc(rp.x, rp.y, Math.max(2.0, innerR * scale), 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
     }

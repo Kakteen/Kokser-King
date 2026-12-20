@@ -44,6 +44,7 @@ import {
 import { getDistrictProgressInfo, isDistrictBusinessUnlocked } from '../game/gameLogic';
 import { HOUSES } from '../game/housesData';
 import { WORLD_SHOPS } from '../game/shopsData';
+import { ROUNDABOUTS } from '../game/roundabouts';
 import { DistrictId, GameState, MinimapEntity } from '../game/types';
 
 interface CityMapPanelProps {
@@ -164,12 +165,15 @@ const DISTRICT_MAP_THEME: Record<
   },
 };
 
-const ROUNDABOUT_SPOTS: { id: string; name: string; x: number; z: number; kind: string }[] = [
-  { id: 'rb_dt', name: 'Downtown Brunnen-Kreisel', x: -46, z: -46, kind: 'fountain' },
-  { id: 'rb_ges', name: 'Finanz-Obelisk Kreisel', x: 46, z: -46, kind: 'obelisk' },
-  { id: 'rb_vor', name: 'Vorstadt Garten-Kreisel', x: -190, z: -46, kind: 'garden' },
-  { id: 'rb_ben', name: 'Benzie Plaza Kreisel', x: 190, z: 46, kind: 'fountain' },
-];
+const ROUNDABOUT_SPOTS = ROUNDABOUTS.map((rb) => ({
+  id: rb.id,
+  name: rb.name,
+  x: rb.x,
+  z: rb.z,
+  kind: rb.monument,
+  roadOuterRadius: rb.roadOuterRadius,
+  islandRadius: rb.islandRadius,
+}));
 
 // Lush organic trees scattered across parks, lawns, riverbanks, beaches & coastal hills (never a grid)
 const ORGANIC_TREES: [number, number, number, string][] = [
@@ -1102,11 +1106,11 @@ export const CityMapPanel: React.FC<CityMapPanelProps> = ({
 
               {ROUNDABOUT_SPOTS.map((rb) => (
                 <g key={rb.id}>
-                  <circle cx={rb.x} cy={rb.z} r={9.6} fill="#232832" stroke="#94a3b8" strokeWidth="1" />
+                  <circle cx={rb.x} cy={rb.z} r={rb.roadOuterRadius} fill="#232832" stroke="#94a3b8" strokeWidth="1" />
                   <circle
                     cx={rb.x}
                     cy={rb.z}
-                    r={5.0}
+                    r={rb.islandRadius}
                     fill={rb.kind === 'fountain' ? '#0ea5e9' : rb.kind === 'garden' ? '#22c55e' : '#facc15'}
                     stroke="#ffffff"
                     strokeWidth="0.9"

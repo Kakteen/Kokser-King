@@ -832,6 +832,13 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
                     <div className="font-mono-num mt-2 text-base font-bold text-amber-400">
                       Belohnung: ${order.offerTotal.toLocaleString('de-DE')}
                     </div>
+                    {(order.agreedHour ?? order.desiredHour) !== undefined && (
+                      <div className="font-mono-num mt-1 text-xs text-sky-300">
+                        Vereinbarte Lieferzeit:{' '}
+                        {`${String(Math.floor(((order.agreedHour ?? order.desiredHour ?? 18) % 24 + 24) % 24)).padStart(2, '0')}:${String(Math.round(((((order.agreedHour ?? order.desiredHour ?? 18) % 1) + 1) % 1) * 60) % 60).padStart(2, '0')}`}{' '}
+                        Uhr
+                      </div>
+                    )}
                     <div className="mt-1 text-xs text-zinc-400">
                       Im Rucksack: {state.backpack[order.itemId] ?? 0}x
                     </div>
