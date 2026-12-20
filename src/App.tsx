@@ -20,6 +20,8 @@ import { InteractionModal } from './components/InteractionModal';
 import { MainMenuWorlds } from './components/MainMenuWorlds';
 import { SaveControlBar, type SaveButtonStatus } from './components/SaveControlBar';
 import { SaveSlotsModal } from './components/SaveSlotsModal';
+import { DealershipModal } from './components/DealershipModal';
+import { GarageModal } from './components/GarageModal';
 import { ShopModal } from './components/ShopModal';
 import { Minimap } from './components/Minimap';
 import {
@@ -34,8 +36,14 @@ import {
   WorldChatBox,
 } from './components/MultiplayerHudOverlays';
 import { SimulatorTablet, TabletTab } from './components/SimulatorTablet';
+import { TouchControlsOverlay } from './components/TouchControlsOverlay';
 import { WorldLobbyModal } from './components/WorldLobbyModal';
 import { GameWorldCanvas, type PlacementToolState } from './game/GameWorldCanvas';
+import {
+  createInitialTouchInputState,
+  useAdaptiveControlMode,
+  type TouchInputState,
+} from './game/touchControls';
 import { soundEngine } from './game/audio';
 import {
   CARTEL_NPCS,
@@ -61,9 +69,26 @@ import {
   HOUSE_BY_ID,
   SEED_GROW_CONFIG,
   clampInsideHouse,
+  computePlantGrowthStatus,
   createInitialPlayerHouses,
+  formatGrowthRemaining,
+  isIllegalDealerSeed,
+  isSoilItem,
+  validateFurniturePlacement,
 } from './game/housesData';
 import { SHOP_BY_ID } from './game/shopsData';
+import {
+  LOCKED_VEHICLE_MESSAGE,
+  VEHICLE_CATALOG_BY_ID,
+  calculateResalePrice,
+  findAvailableSpawnPad,
+  formatLicensePlate,
+  generateKeyCode,
+  isValidPaintHex,
+  isVehicleAccessAllowed,
+  resolveVehicleStats,
+  type OwnedVehicleRecord,
+} from './game/vehiclesData';
 import {
   addItemToBackpack,
   awardXp,
@@ -248,6 +273,7 @@ function mergeWorldToGameState(
     upgrades: player.upgrades,
     districtQuests: nextDistrictQuests,
     houses: player.houses ?? prev.houses ?? createInitialPlayerHouses(),
+    ownedVehicles: player.ownedVehicles ?? prev.ownedVehicles ?? [],
     day: shared.day,
     timeOfDay: shared.timeOfDay,
     properties: shared.properties,
@@ -391,6 +417,9 @@ export default function App() {
   const [worldHouses, setWorldHouses] = useState<WorldHouseInstance[]>([]);
   const [activeHouseModalId, setActiveHouseModalId] = useState<string | null>(null);
   const [activeShopModalId, setActiveShopModalId] = useState<string | null>(null);
+  const [dealershipOpen, setDealershipOpen] = useState<boolean>(false);
+  const [garageOpen, setGarageOpen] = useState<boolean>(false);
+  const soloProcessedBuyIdsRef = useRef<Set<string>>(new Set());
   const [activeHouseSession, setActiveHouseSession] = useState<HouseSessionState | null>(null);
   const activeHouseSessionRef = useRef<HouseSessionState | null>(null);
   activeHouseSessionRef.current = activeHouseSession;
@@ -1005,6 +1034,19 @@ export default function App() {
       }
       const item = ITEMS[itemId];
       if (!item) return;
+      if (item.category === 'product') {
+        soundEngine.playAlert();
+        pushToast('Verkaufbare Ware kann nur selbst angebaut und geerntet werden!', 'warn');
+        return;
+      }
+      if (isIllegalDealerSeed(itemId)) {
+        const sup = supplierId ? SUPPLIERS.find((s) => s.id === supplierId) : undefined;
+        if (!sup || surcharge > 0 || !sup.itemIds.includes(itemId)) {
+          soundEngine.playAlert();
+          pushToast('Samen sind ausschließlich beim illegalen Händler erhältlich!', 'warn');
+          return;
+        }
+      }
       const totalCost = Math.round(item.buyPrice * (1 + surcharge)) * qty;
       const prev = gameStateRef.current;
       if (prev.cash < totalCost) {
@@ -1590,6 +1632,11 @@ export default function App() {
       const shop = SHOP_BY_ID[shopId];
       const item = shop?.items.find((i) => i.id === itemId);
       if (!shop || !item) return;
+      if (isIllegalDealerSeed(itemId) || ITEMS[itemId]?.category === 'product') {
+        soundEngine.playAlert();
+        pushToast('Samen und verkaufbare Früchte gibt es nicht im normalen Shop!', 'warn');
+        return;
+      }
       const totalCost = item.price * quantity;
       const cur = gameStateRef.current;
       const totalFunds = cur.bank + cur.cash;
@@ -1621,6 +1668,213 @@ export default function App() {
       window.setTimeout(() => triggerAutoSaveRef.current?.('Shop-Einkauf'), 100);
     },
     [commitState, isMultiplayer, pushToast]
+  );
+
+  // Sync Solo owned vehicles into vehiclesRef so GameWorldCanvas renders & drives them seamlessly
+  useEffect(() => {
+    if (isMultiplayer) return;
+    const owned = gameState.ownedVehicles ?? [];
+    const activeVehId = activeVehicleIdRef.current;
+    vehiclesRef.current = owned
+      .filter((v) => v.isSpawned)
+      .map((v) => {
+        const stats = resolveVehicleStats(v.model);
+        const existing = vehiclesRef.current.find((ev) => ev.id === v.id);
+        return {
+          id: v.id,
+          catalogId: v.catalogId,
+          name: v.name,
+          model: v.model,
+          color: v.color,
+          x: activeVehId === v.id && existing ? existing.x : v.posX,
+          z: activeVehId === v.id && existing ? existing.z : v.posZ,
+          yaw: activeVehId === v.id && existing ? existing.yaw : v.yaw,
+          driverUserId: activeVehId === v.id ? 'local' : null,
+          driverName: activeVehId === v.id ? 'Du' : null,
+          ownerUserId: 'local',
+          ownerName: 'Du',
+          condition: v.condition,
+          plate: v.plate,
+          keyCode: v.keyCode,
+          isSpawned: true,
+          topSpeed: stats.topSpeed,
+          acceleration: stats.acceleration,
+          handling: stats.handling,
+          permissions: v.permissions,
+          purchasedAt: v.purchasedAt,
+        };
+      });
+  }, [gameState.ownedVehicles, isMultiplayer]);
+
+  const handleBuyVehicle = useCallback(
+    (catalogId: string, color: string, requestId: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'buy_vehicle', catalogId, color, requestId });
+        return;
+      }
+      if (soloProcessedBuyIdsRef.current.has(requestId)) return;
+      const cat = VEHICLE_CATALOG_BY_ID[catalogId];
+      if (!cat) return;
+      const safeColor = isValidPaintHex(catalogId, color) ? color : cat.defaultColor;
+      const cur = gameStateRef.current;
+      if (cur.bank + cur.cash < cat.price) {
+        soundEngine.playAlert();
+        pushToast(`Nicht genug Geld ($${cat.price.toLocaleString('de-DE')} benötigt).`, 'warn');
+        return;
+      }
+      soloProcessedBuyIdsRef.current.add(requestId);
+      const pad = findAvailableSpawnPad(vehiclesRef.current);
+      const vid = `veh_solo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const newVeh: OwnedVehicleRecord = {
+        id: vid,
+        catalogId: cat.id,
+        name: cat.name,
+        model: cat.model,
+        ownerUserId: 'local',
+        ownerName: 'Du',
+        color: safeColor,
+        condition: 100,
+        plate: formatLicensePlate(vid),
+        keyCode: generateKeyCode(vid),
+        isSpawned: true,
+        posX: pad.x,
+        posZ: pad.z,
+        yaw: pad.yaw,
+        purchasedAt: Date.now(),
+        permissions: [],
+      };
+      commitState((prev) => {
+        let nextBank = prev.bank;
+        let nextCash = prev.cash;
+        let rem = cat.price;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+        return awardXp(
+          {
+            ...prev,
+            bank: nextBank,
+            cash: nextCash,
+            ownedVehicles: [newVeh, ...(prev.ownedVehicles ?? [])],
+          },
+          60
+        ).next;
+      });
+      pushToast(`${cat.name} gekauft! Kennzeichen ${newVeh.plate} · Schlüssel ${newVeh.keyCode}`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Fahrzeugkauf'), 120);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleSpawnVehicle = useCallback(
+    (vehicleId: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'spawn_vehicle', vehicleId });
+        return;
+      }
+      const pad = findAvailableSpawnPad(vehiclesRef.current.filter((v) => v.id !== vehicleId));
+      commitState((prev) => ({
+        ...prev,
+        ownedVehicles: (prev.ownedVehicles ?? []).map((v) =>
+          v.id === vehicleId ? { ...v, isSpawned: true, posX: pad.x, posZ: pad.z, yaw: pad.yaw } : v
+        ),
+      }));
+      pushToast('Fahrzeug vor dem Apex Autohaus bereitgestellt!', 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Fahrzeug gespawnt'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleStoreVehicle = useCallback(
+    (vehicleId: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'store_vehicle', vehicleId });
+        return;
+      }
+      if (activeVehicleIdRef.current === vehicleId) {
+        activeVehicleIdRef.current = null;
+        setActiveVehicleId(null);
+      }
+      commitState((prev) => ({
+        ...prev,
+        ownedVehicles: (prev.ownedVehicles ?? []).map((v) =>
+          v.id === vehicleId ? { ...v, isSpawned: false } : v
+        ),
+      }));
+      pushToast('Fahrzeug sicher in deiner Garage eingelagert.', 'info');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Fahrzeug eingelagert'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handlePaintVehicle = useCallback(
+    (vehicleId: string, color: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'paint_vehicle', vehicleId, color });
+        return;
+      }
+      commitState((prev) => ({
+        ...prev,
+        ownedVehicles: (prev.ownedVehicles ?? []).map((v) =>
+          v.id === vehicleId && isValidPaintHex(v.catalogId, color) ? { ...v, color } : v
+        ),
+      }));
+      pushToast('Fahrzeuglackierung geändert!', 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Fahrzeug lackiert'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleSellVehicle = useCallback(
+    (vehicleId: string) => {
+      if (isMultiplayer) {
+        multiplayerClient.sendWorldAction({ type: 'sell_vehicle', vehicleId });
+        return;
+      }
+      const cur = gameStateRef.current;
+      const target = (cur.ownedVehicles ?? []).find((v) => v.id === vehicleId);
+      if (!target) return;
+      if (activeVehicleIdRef.current === vehicleId) {
+        activeVehicleIdRef.current = null;
+        setActiveVehicleId(null);
+      }
+      const payout = calculateResalePrice(target.catalogId, target.condition);
+      commitState((prev) => ({
+        ...prev,
+        bank: prev.bank + payout,
+        ownedVehicles: (prev.ownedVehicles ?? []).filter((v) => v.id !== vehicleId),
+      }));
+      pushToast(`${target.name} verkauft (+$${payout.toLocaleString('de-DE')}).`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Fahrzeug verkauft'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
+  const handleGrantVehicleKey = useCallback(
+    (vehicleId: string, granteeUserId: string, durationMs: number | null) => {
+      if (!isMultiplayer) {
+        pushToast('Schlüssel-Freigabe ist im Multiplayer-Modus verfügbar.', 'info');
+        return;
+      }
+      multiplayerClient.sendWorldAction({
+        type: 'grant_vehicle_key',
+        vehicleId,
+        granteeUserId,
+        durationMs,
+      });
+    },
+    [isMultiplayer, pushToast]
+  );
+
+  const handleRevokeVehicleKey = useCallback(
+    (vehicleId: string, granteeUserId: string) => {
+      if (!isMultiplayer) return;
+      multiplayerClient.sendWorldAction({ type: 'revoke_vehicle_key', vehicleId, granteeUserId });
+    },
+    [isMultiplayer]
   );
 
   const handleBuyHouse = useCallback(
@@ -1750,6 +2004,9 @@ export default function App() {
       const itemDef = FURNITURE_CATALOG[itemId];
       if (!house || !itemDef) return;
 
+      const cur = gameStateRef.current;
+      const useFromInventory = Boolean(itemDef.isPot && (cur.backpack[itemId] ?? 0) >= 1);
+
       if (isMultiplayer) {
         soundEngine.playClick();
         multiplayerClient.sendWorldAction({
@@ -1761,25 +2018,32 @@ export default function App() {
           z,
           rotY,
           floor,
+          fromInventory: useFromInventory,
         });
         return;
       }
 
-      const cur = gameStateRef.current;
       const ph = cur.houses?.[sess.houseId];
       if (!ph?.owned) return;
       if (ph.furniture.length >= house.maxFurniture) {
         pushToast(`Möbel-Limit (${house.maxFurniture}) erreicht.`, 'warn');
         return;
       }
-      if (cur.bank + cur.cash < itemDef.price) {
+      const safeFloor = Math.max(0, Math.min(house.floors - 1, Math.round(floor)));
+      const check = validateFurniturePlacement(house, ph.furniture, itemId, x, z, rotY, safeFloor);
+      if (!check.valid) {
         soundEngine.playAlert();
-        pushToast(`Nicht genug Geld ($${itemDef.price} benötigt).`, 'warn');
+        pushToast(check.reason ?? 'Hier kann das Objekt nicht platziert werden.', 'warn');
+        return;
+      }
+      const charge = useFromInventory ? 0 : itemDef.price;
+      if (cur.bank + cur.cash < charge) {
+        soundEngine.playAlert();
+        pushToast(`Nicht genug Geld ($${charge} benötigt).`, 'warn');
         return;
       }
       soundEngine.playCash();
       const clamped = clampInsideHouse(house, x, z, 0.45);
-      const safeFloor = Math.max(0, Math.min(house.floors - 1, Math.round(floor)));
       const placed: PlacedFurnitureItem = {
         instanceId: `furn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         itemId,
@@ -1790,24 +2054,33 @@ export default function App() {
         floor: safeFloor,
       };
       commitState((prev) => {
-        let nextBank = prev.bank;
-        let nextCash = prev.cash;
-        let rem = itemDef.price;
+        let nextState = useFromInventory ? removeItemFromBackpack(prev, itemId, 1) : prev;
+        let nextBank = nextState.bank;
+        let nextCash = nextState.cash;
+        let rem = charge;
         if (nextBank >= rem) nextBank -= rem;
         else {
           rem -= nextBank;
           nextBank = 0;
           nextCash = Math.max(0, nextCash - rem);
         }
-        const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
+        const houses = { ...(nextState.houses ?? createInitialPlayerHouses()) };
         const prevHouse = houses[sess.houseId];
         houses[sess.houseId] = {
           ...prevHouse,
           furniture: [...prevHouse.furniture, placed],
         };
-        return { ...prev, bank: nextBank, cash: nextCash, houses };
+        return { ...nextState, bank: nextBank, cash: nextCash, houses };
       });
-      pushToast(`${itemDef.name} platziert (-$${itemDef.price}).`, 'success');
+      pushToast(
+        useFromInventory
+          ? `${itemDef.name} aus dem Rucksack platziert (0 $).`
+          : `${itemDef.name} platziert (-$${charge}).`,
+        'success'
+      );
+      if (useFromInventory && (cur.backpack[itemId] ?? 0) <= 1) {
+        setPlacementTool((p) => (p.itemId === itemId ? { ...p, itemId: null } : p));
+      }
       window.setTimeout(() => triggerAutoSaveRef.current?.('Möbel platziert'), 100);
     },
     [commitState, isMultiplayer, pushToast]
@@ -1819,8 +2092,8 @@ export default function App() {
       if (!sess || sess.isPreviewOnly) return;
       const house = HOUSE_BY_ID[sess.houseId];
       if (!house) return;
-      soundEngine.playClick();
       if (isMultiplayer) {
+        soundEngine.playClick();
         multiplayerClient.sendWorldAction({
           type: 'move_furniture',
           houseId: sess.houseId,
@@ -1832,15 +2105,35 @@ export default function App() {
           floor,
         });
       } else {
-        const clamped = clampInsideHouse(house, x, z, 0.45);
+        const cur = gameStateRef.current;
+        const ph = cur.houses?.[sess.houseId];
+        const target = ph?.furniture.find((f) => f.instanceId === instanceId);
+        if (!ph?.owned || !target) return;
         const safeFloor = Math.max(0, Math.min(house.floors - 1, Math.round(floor)));
+        const check = validateFurniturePlacement(
+          house,
+          ph.furniture,
+          target.itemId,
+          x,
+          z,
+          rotY,
+          safeFloor,
+          instanceId
+        );
+        if (!check.valid) {
+          soundEngine.playAlert();
+          pushToast(check.reason ?? 'Hier kann das Objekt nicht verschoben werden.', 'warn');
+          return;
+        }
+        soundEngine.playClick();
+        const clamped = clampInsideHouse(house, x, z, 0.45);
         commitState((prev) => {
           const houses = { ...(prev.houses ?? createInitialPlayerHouses()) };
-          const ph = houses[sess.houseId];
-          if (!ph?.owned) return prev;
+          const curH = houses[sess.houseId];
+          if (!curH?.owned) return prev;
           houses[sess.houseId] = {
-            ...ph,
-            furniture: ph.furniture.map((f) =>
+            ...curH,
+            furniture: curH.furniture.map((f) =>
               f.instanceId === instanceId
                 ? { ...f, x: clamped.x, y: safeFloor * house.floorHeight, z: clamped.z, rotY, floor: safeFloor }
                 : f
@@ -1852,11 +2145,11 @@ export default function App() {
       setPlacementTool((p) => ({ ...p, movingInstanceId: null }));
       window.setTimeout(() => triggerAutoSaveRef.current?.('Möbel verschoben'), 100);
     },
-    [commitState, isMultiplayer]
+    [commitState, isMultiplayer, pushToast]
   );
 
   const handleRemoveFurniture = useCallback(
-    (instanceId: string) => {
+    (instanceId: string, pickupToInventory?: boolean) => {
       const sess = activeHouseSessionRef.current;
       if (!sess || sess.isPreviewOnly) return;
       soundEngine.playClick();
@@ -1865,7 +2158,34 @@ export default function App() {
           type: 'remove_furniture',
           houseId: sess.houseId,
           instanceId,
+          pickupToInventory,
         });
+        return;
+      }
+      const cur = gameStateRef.current;
+      const phCur = cur.houses?.[sess.houseId];
+      const targetCur = phCur?.furniture.find((f) => f.instanceId === instanceId);
+      if (!phCur?.owned || !targetCur) return;
+      const def = FURNITURE_CATALOG[targetCur.itemId];
+      if (pickupToInventory && def?.isPot) {
+        const testAdd = addItemToBackpack(cur, targetCur.itemId, 1);
+        if (testAdd.added < 1) {
+          pushToast('Rucksack ist voll!', 'warn');
+          return;
+        }
+        commitState((prev) => {
+          const added = addItemToBackpack(prev, targetCur.itemId, 1);
+          const houses = { ...(added.next.houses ?? createInitialPlayerHouses()) };
+          const ph = houses[sess.houseId];
+          if (!ph?.owned) return prev;
+          houses[sess.houseId] = {
+            ...ph,
+            furniture: ph.furniture.filter((f) => f.instanceId !== instanceId),
+          };
+          return { ...added.next, houses };
+        });
+        pushToast(`${def.name} wieder in den Rucksack aufgenommen.`, 'info');
+        window.setTimeout(() => triggerAutoSaveRef.current?.('Topf aufgenommen'), 100);
         return;
       }
       commitState((prev) => {
@@ -1887,6 +2207,56 @@ export default function App() {
     [commitState, isMultiplayer, pushToast]
   );
 
+  const handleFillPotSoil = useCallback(
+    (houseId: string, instanceId: string, soilItemId: string) => {
+      const sess = activeHouseSessionRef.current;
+      if (!sess) return;
+      if (isMultiplayer) {
+        soundEngine.playClick();
+        multiplayerClient.sendWorldAction({
+          type: 'fill_pot_soil',
+          houseId,
+          ownerUserId: sess.ownerUserId,
+          instanceId,
+          soilItemId,
+        });
+        return;
+      }
+      if (!isSoilItem(soilItemId)) return;
+      const cur = gameStateRef.current;
+      if ((cur.backpack[soilItemId] ?? 0) < 1) {
+        pushToast('Keine passende Erde im Rucksack (im Gartenshop erhältlich).', 'warn');
+        return;
+      }
+      const ph = cur.houses?.[houseId];
+      const pot = ph?.furniture.find((f) => f.instanceId === instanceId);
+      const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
+      if (!pot || !potDef?.isPot || pot.plant) return;
+      if (pot.soilItemId) {
+        pushToast('Dieser Topf ist bereits mit Erde gefüllt.', 'info');
+        return;
+      }
+      soundEngine.playClick();
+      commitState((prev) => {
+        const nextPack = removeItemFromBackpack(prev, soilItemId, 1);
+        const houses = { ...(nextPack.houses ?? createInitialPlayerHouses()) };
+        const curH = houses[houseId];
+        houses[houseId] = {
+          ...curH,
+          furniture: curH.furniture.map((f) =>
+            f.instanceId === instanceId
+              ? { ...f, soilItemId, soilFilledAt: Date.now() }
+              : f
+          ),
+        };
+        return { ...nextPack, houses };
+      });
+      pushToast(`${ITEMS[soilItemId]?.name ?? 'Erde'} eingefüllt! Jetzt Samen einpflanzen.`, 'success');
+      window.setTimeout(() => triggerAutoSaveRef.current?.('Erde eingefüllt'), 100);
+    },
+    [commitState, isMultiplayer, pushToast]
+  );
+
   const handlePlantHousePot = useCallback(
     (houseId: string, instanceId: string, seedId: string) => {
       const sess = activeHouseSessionRef.current;
@@ -1902,15 +2272,30 @@ export default function App() {
         });
         return;
       }
+      if (!isIllegalDealerSeed(seedId)) {
+        soundEngine.playAlert();
+        pushToast('Nur Samen vom illegalen Händler dürfen eingepflanzt werden!', 'warn');
+        return;
+      }
       const seedCfg = SEED_GROW_CONFIG[seedId];
       const cur = gameStateRef.current;
       if (!seedCfg || (cur.backpack[seedId] ?? 0) < 1) return;
       const ph = cur.houses?.[houseId];
       const pot = ph?.furniture.find((f) => f.instanceId === instanceId);
       const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
-      if (!pot || !potDef?.isPot || pot.plant) return;
+      if (!pot || !potDef?.isPot) return;
+      if (!pot.soilItemId) {
+        soundEngine.playAlert();
+        pushToast('Fülle zuerst Erde aus dem Gartenshop in diesen Topf!', 'warn');
+        return;
+      }
+      if (pot.plant) {
+        pushToast('Dieser Topf enthält bereits eine Pflanze.', 'warn');
+        return;
+      }
 
-      const growDurationSec = Math.max(8, Math.round(seedCfg.baseGrowSec / (potDef.potSpeedMultiplier ?? 1)));
+      // Exact fixed growth duration: 600s (10 min) or 900s (15 min) — never shortened or randomized
+      const growDurationSec = seedCfg.baseGrowSec;
       const yieldQty = seedCfg.baseYieldQty + (potDef.potYieldBonus ?? 0);
       soundEngine.playClick();
       commitState((prev) => {
@@ -1927,7 +2312,7 @@ export default function App() {
                     seedId,
                     plantedAt: Date.now(),
                     growDurationSec,
-                    yieldItemId: seedCfg.yieldItemId,
+                    yieldItemId: seedCfg.fruitItemId,
                     yieldQty,
                   },
                 }
@@ -1936,7 +2321,10 @@ export default function App() {
         };
         return { ...nextPack, houses };
       });
-      pushToast(`${ITEMS[seedId]?.name ?? 'Samen'} eingepflanzt (${growDurationSec}s)!`, 'success');
+      pushToast(
+        `${seedCfg.plantName} eingepflanzt · Exakte Reifezeit: ${formatGrowthRemaining(growDurationSec)} Min.!`,
+        'success'
+      );
       window.setTimeout(() => triggerAutoSaveRef.current?.('Samen eingepflanzt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
@@ -1959,29 +2347,52 @@ export default function App() {
       const cur = gameStateRef.current;
       const ph = cur.houses?.[houseId];
       const pot = ph?.furniture.find((f) => f.instanceId === instanceId);
-      if (!pot?.plant) return;
-      if ((Date.now() - pot.plant.plantedAt) / 1000 < pot.plant.growDurationSec) return;
-      const testAdd = addItemToBackpack(cur, pot.plant.yieldItemId, pot.plant.yieldQty);
-      if (testAdd.added <= 0) {
-        pushToast('Rucksack ist voll!', 'warn');
+      if (!pot?.plant || pot.plant.harvestedAt) return;
+      const status = computePlantGrowthStatus(pot.plant, Date.now());
+      if (!status.ready) {
+        soundEngine.playAlert();
+        pushToast(
+          `Noch nicht ausgewachsen (${status.pct}% · ${status.remainingText} verbleibend).`,
+          'warn'
+        );
         return;
       }
-      const harvestedName = ITEMS[pot.plant.yieldItemId]?.name ?? pot.plant.yieldItemId;
-      const qtyAdded = testAdd.added;
+      const space = getBackpackCapacity(cur) - getBackpackCount(cur.backpack);
+      if (space < pot.plant.yieldQty) {
+        pushToast(`Rucksack hat zu wenig Platz (${pot.plant.yieldQty} Plätze nötig)!`, 'warn');
+        return;
+      }
+      const harvestedName =
+        ITEMS[pot.plant.yieldItemId]?.name ?? status.seedCfg?.fruitName ?? pot.plant.yieldItemId;
+      const harvestedSeedId = pot.plant.seedId;
+      const harvestedQty = pot.plant.yieldQty;
+      const harvestedItemId = pot.plant.yieldItemId;
+      const harvestedAt = Date.now();
       soundEngine.playCash();
       commitState((prev) => {
-        const added = addItemToBackpack(prev, pot.plant!.yieldItemId, pot.plant!.yieldQty);
+        const added = addItemToBackpack(prev, harvestedItemId, harvestedQty);
         const houses = { ...(added.next.houses ?? createInitialPlayerHouses()) };
         const curH = houses[houseId];
         houses[houseId] = {
           ...curH,
           furniture: curH.furniture.map((f) =>
-            f.instanceId === instanceId ? { ...f, plant: undefined } : f
+            f.instanceId === instanceId
+              ? {
+                  ...f,
+                  plant: undefined,
+                  lastHarvest: {
+                    seedId: harvestedSeedId,
+                    fruitItemId: harvestedItemId,
+                    qty: harvestedQty,
+                    harvestedAt,
+                  },
+                }
+              : f
           ),
         };
-        return awardXp({ ...added.next, houses }, 25).next;
+        return awardXp({ ...added.next, houses }, 35).next;
       });
-      pushToast(`Ernte: +${qtyAdded}x ${harvestedName} (+25 XP)!`, 'success');
+      pushToast(`Geerntet: +${harvestedQty}x ${harvestedName} (+35 XP)! Topf & Erde bleiben erhalten.`, 'success');
       window.setTimeout(() => triggerAutoSaveRef.current?.('Ernte eingeholt'), 100);
     },
     [commitState, isMultiplayer, pushToast]
@@ -2193,6 +2604,8 @@ export default function App() {
     Boolean(activeInteraction) ||
     Boolean(activeHouseModalId) ||
     Boolean(activeShopModalId) ||
+    dealershipOpen ||
+    garageOpen ||
     Boolean(activePotId) ||
     Boolean(activeMixerId) ||
     slotsModalOpen ||
@@ -2201,8 +2614,59 @@ export default function App() {
     Boolean(tradeTarget) ||
     Boolean(incomingTrade);
 
+  const { inputMode, viewport } = useAdaptiveControlMode();
+  const isTouchMode = inputMode === 'touch';
+  const touchInputRef = useRef<TouchInputState>(createInitialTouchInputState());
+
+  useEffect(() => {
+    if (isModalOpen || inputMode === 'desktop') {
+      touchInputRef.current = createInitialTouchInputState();
+    }
+  }, [isModalOpen, inputMode]);
+
   const carriedList = Object.entries(gameState.backpack).filter(([, qty]) => qty > 0);
   const [selectedSlot, setSelectedSlot] = useState<number>(1);
+
+  const handleInteractTarget = useCallback(
+    (target: InteractionTarget) => {
+      soundEngine.playClick();
+      if (target.kind === 'shop' && target.id) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        setActiveShopModalId(target.id);
+        return;
+      }
+      if (target.kind === 'dealership') {
+        if (document.pointerLockElement) document.exitPointerLock();
+        setDealershipOpen(true);
+        return;
+      }
+      if (target.kind === 'house' && target.id) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
+          handleEnterOwnHouse(target.id, false);
+        } else {
+          setActiveHouseModalId(target.id);
+        }
+        return;
+      }
+      if (target.kind === 'house_exit') {
+        handleExitHouse();
+        return;
+      }
+      if (target.kind === 'house_pot' && target.id) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        setActivePotId(target.id);
+        return;
+      }
+      if (target.kind === 'house_mixer' && target.id) {
+        if (document.pointerLockElement) document.exitPointerLock();
+        setActiveMixerId(target.id);
+        return;
+      }
+      setActiveInteraction(target);
+    },
+    [handleEnterOwnHouse, handleExitHouse]
+  );
 
   useEffect(() => {
     if (screen !== 'playing_solo' && screen !== 'playing_multiplayer') return;
@@ -2247,6 +2711,90 @@ export default function App() {
 
   const activeVehicleObj =
     activeVehicleId ? vehiclesRef.current.find((v) => v.id === activeVehicleId) ?? null : null;
+
+  const isHouseOwner = Boolean(
+    activeHouseSession &&
+      !activeHouseSession.isPreviewOnly &&
+      (activeHouseSession.ownerUserId === 'solo' ||
+        (Boolean(currentUser?.id) && activeHouseSession.ownerUserId === currentUser?.id))
+  );
+  const selectedCarriedItemId =
+    selectedSlot >= 1 ? carriedList[selectedSlot - 1]?.[0] ?? null : null;
+
+  const availableSoilId =
+    selectedCarriedItemId && isSoilItem(selectedCarriedItemId) && (gameState.backpack[selectedCarriedItemId] ?? 0) > 0
+      ? selectedCarriedItemId
+      : Object.keys(gameState.backpack).find((id) => isSoilItem(id) && (gameState.backpack[id] ?? 0) > 0) ?? null;
+
+  const availableSeedId =
+    selectedCarriedItemId && SEED_GROW_CONFIG[selectedCarriedItemId] && (gameState.backpack[selectedCarriedItemId] ?? 0) > 0
+      ? selectedCarriedItemId
+      : Object.keys(gameState.backpack).find((id) => Boolean(SEED_GROW_CONFIG[id]) && (gameState.backpack[id] ?? 0) > 0) ?? null;
+
+  const touchUseAction: { label: string; run: () => void } | null = (() => {
+    if (isHouseOwner && activeHouseSession && (placementTool.itemId || placementTool.movingInstanceId)) {
+      return {
+        label: 'Platzieren',
+        run: () => {
+          placeBeforeMeTriggerRef.current += 1;
+        },
+      };
+    }
+    if (
+      activeHouseSession &&
+      hud.nearbyPotOverlay?.isOwner &&
+      !hud.nearbyPotOverlay.hasPlant &&
+      !hud.nearbyPotOverlay.hasSoil &&
+      availableSoilId
+    ) {
+      const potId = hud.nearbyPotOverlay.instanceId;
+      const houseId = activeHouseSession.houseId;
+      return {
+        label: 'Erde füllen',
+        run: () => handleFillPotSoil(houseId, potId, availableSoilId),
+      };
+    }
+    if (
+      activeHouseSession &&
+      hud.nearbyPotOverlay?.isOwner &&
+      !hud.nearbyPotOverlay.hasPlant &&
+      hud.nearbyPotOverlay.hasSoil &&
+      availableSeedId
+    ) {
+      const potId = hud.nearbyPotOverlay.instanceId;
+      const houseId = activeHouseSession.houseId;
+      return {
+        label: 'Pflanzen',
+        run: () => handlePlantHousePot(houseId, potId, availableSeedId),
+      };
+    }
+    if (
+      isHouseOwner &&
+      selectedCarriedItemId &&
+      FURNITURE_CATALOG[selectedCarriedItemId]?.isPot
+    ) {
+      return {
+        label: 'Topf stellen',
+        run: () =>
+          setPlacementTool({
+            itemId: selectedCarriedItemId,
+            rotY: 0,
+            deleteMode: false,
+            movingInstanceId: null,
+          }),
+      };
+    }
+    return null;
+  })();
+
+  const touchViewerId = isMultiplayer ? currentUser?.id || 'local' : 'local';
+  const canEnterNearestVehicle = Boolean(
+    !activeHouseSession &&
+      !activeVehicleObj &&
+      nearestMultiplayer.nearestVehicle &&
+      !nearestMultiplayer.nearestVehicle.driverUserId &&
+      isVehicleAccessAllowed(nearestMultiplayer.nearestVehicle, touchViewerId, Date.now())
+  );
 
   // ==========================================
   // RENDER AUTH OR WORLDS HUB
@@ -2421,39 +2969,10 @@ export default function App() {
         key={isMultiplayer ? activeWorld?.id ?? 'mp' : 'solo'}
         gameStateRef={gameStateRef}
         isModalOpen={isModalOpen}
+        inputMode={inputMode}
+        touchInputRef={touchInputRef}
         onHudUpdate={setHud}
-        onInteract={(target) => {
-          soundEngine.playClick();
-          if (target.kind === 'shop' && target.id) {
-            if (document.pointerLockElement) document.exitPointerLock();
-            setActiveShopModalId(target.id);
-            return;
-          }
-          if (target.kind === 'house' && target.id) {
-            if (document.pointerLockElement) document.exitPointerLock();
-            if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
-              handleEnterOwnHouse(target.id, false);
-            } else {
-              setActiveHouseModalId(target.id);
-            }
-            return;
-          }
-          if (target.kind === 'house_exit') {
-            handleExitHouse();
-            return;
-          }
-          if (target.kind === 'house_pot' && target.id) {
-            if (document.pointerLockElement) document.exitPointerLock();
-            setActivePotId(target.id);
-            return;
-          }
-          if (target.kind === 'house_mixer' && target.id) {
-            if (document.pointerLockElement) document.exitPointerLock();
-            setActiveMixerId(target.id);
-            return;
-          }
-          setActiveInteraction(target);
-        }}
+        onInteract={handleInteractTarget}
         onToggleTablet={() => {
           soundEngine.playClick();
           setActiveInteraction(null);
@@ -2481,36 +3000,68 @@ export default function App() {
         teleportTargetRef={teleportTargetRef}
         suspiciousPulseRef={suspiciousPulseRef}
         remotePlayersRef={isMultiplayer ? remotePlayersRef : undefined}
-        vehiclesRef={isMultiplayer ? vehiclesRef : undefined}
-        activeVehicleIdRef={isMultiplayer ? activeVehicleIdRef : undefined}
-        currentUserId={isMultiplayer ? currentUser?.id : undefined}
+        vehiclesRef={vehiclesRef}
+        activeVehicleIdRef={activeVehicleIdRef}
+        currentUserId={isMultiplayer ? currentUser?.id : 'local'}
         localAvatarColor={isMultiplayer ? currentUser?.avatarColor : undefined}
         initialPlayerPos={initialPlayerPos}
         onPlayerMoveEmit={
           isMultiplayer ? (pos) => multiplayerClient.sendPlayerMove(pos) : undefined
         }
-        onVehicleToggle={
-          isMultiplayer
-            ? (vehId, dropX, dropZ) => {
-                if (vehId) {
-                  multiplayerClient.enterVehicle(vehId);
+        onVehicleLocked={(msg) => {
+          soundEngine.playAlert();
+          pushToast(msg || LOCKED_VEHICLE_MESSAGE, 'warn');
+        }}
+        onVehicleToggle={(vehId, dropX, dropZ) => {
+          if (isMultiplayer) {
+            if (vehId) {
+              multiplayerClient.enterVehicle(vehId).then((res) => {
+                if (res.ok) {
                   activeVehicleIdRef.current = vehId;
                   setActiveVehicleId(vehId);
                 } else {
-                  multiplayerClient.exitVehicle(dropX, dropZ);
-                  activeVehicleIdRef.current = null;
-                  setActiveVehicleId(null);
+                  soundEngine.playAlert();
+                  pushToast(res.error || LOCKED_VEHICLE_MESSAGE, 'warn');
                 }
+              });
+            } else {
+              multiplayerClient.exitVehicle(dropX, dropZ);
+              activeVehicleIdRef.current = null;
+              setActiveVehicleId(null);
+            }
+          } else {
+            if (vehId) {
+              const target = (gameStateRef.current.ownedVehicles ?? []).find((v) => v.id === vehId);
+              if (!target || target.ownerUserId !== 'local') {
+                soundEngine.playAlert();
+                pushToast(LOCKED_VEHICLE_MESSAGE, 'warn');
+                return;
               }
-            : undefined
-        }
+              activeVehicleIdRef.current = vehId;
+              setActiveVehicleId(vehId);
+            } else {
+              const prevId = activeVehicleIdRef.current;
+              const live = prevId ? vehiclesRef.current.find((v) => v.id === prevId) : null;
+              if (prevId && live) {
+                commitState((prev) => ({
+                  ...prev,
+                  ownedVehicles: (prev.ownedVehicles ?? []).map((v) =>
+                    v.id === prevId ? { ...v, posX: live.x, posZ: live.z, yaw: live.yaw } : v
+                  ),
+                }));
+              }
+              activeVehicleIdRef.current = null;
+              setActiveVehicleId(null);
+            }
+          }
+        }}
         onVehicleMoveEmit={
           isMultiplayer ? (payload) => multiplayerClient.sendVehicleMove(payload) : undefined
         }
         onTradeWithPlayer={
           isMultiplayer ? (rp) => setTradeTarget(rp) : undefined
         }
-        onNearestMultiplayerChange={isMultiplayer ? setNearestMultiplayer : undefined}
+        onNearestMultiplayerChange={setNearestMultiplayer}
         activeHouseSessionRef={activeHouseSessionRef}
         activeHouseFurnitureRef={activeHouseFurnitureRef}
         placementToolRef={placementToolRef}
@@ -2519,6 +3070,7 @@ export default function App() {
         onPlaceFurnitureAt={handlePlaceFurnitureAt}
         onMoveFurnitureAt={handleMoveFurnitureAt}
         onRemoveFurnitureAt={handleRemoveFurniture}
+        onPlacementInvalid={(msg) => pushToast(msg, 'warn')}
       />
 
       {hudVisible && !isModalOpen && (
@@ -2536,11 +3088,14 @@ export default function App() {
           activeVehicle={activeVehicleObj}
           nearestVehicle={nearestMultiplayer.nearestVehicle}
           nearestPlayer={nearestMultiplayer.nearestPlayer}
+          currentUserId={currentUser?.id}
+          isTouchMode={isTouchMode}
           onExitToLobby={handleExitToLobby}
           onOpenFriends={() => {
             if (document.pointerLockElement) document.exitPointerLock();
             setInGameFriendsOpen(true);
           }}
+          onTradeWithPlayer={(rp) => setTradeTarget(rp)}
           onCheatAction={(cmd) =>
             multiplayerClient.sendWorldAction({ type: 'cheat_command', command: cmd })
           }
@@ -2553,16 +3108,24 @@ export default function App() {
             saveGameToStorage(gameStateRef.current);
             setScreen(currentUser ? 'worlds' : 'auth');
           }}
-          className="fixed left-1/2 top-12 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/80 px-3 py-1 text-[11px] font-semibold text-amber-300 shadow-xl hover:bg-zinc-900"
+          className={`fixed left-1/2 top-12 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/80 px-3 py-1 text-[11px] font-semibold text-amber-300 shadow-xl hover:bg-zinc-900 ${
+            isTouchMode && viewport.isCompactPhone ? 'hidden sm:flex' : ''
+          }`}
         >
           <Globe2 className="h-3.5 w-3.5" />
           MEINE WELTEN (Multiplayer)
         </button>
       )}
 
-      {/* Top-Left Save Bar, Missions & Police Strip */}
+      {/* Top-Left Save Bar, Missions, Mobile Minimap & Police Strip */}
       {hudVisible && (
-        <div className="pointer-events-none fixed left-4 top-4 z-30 flex max-w-[280px] flex-col gap-2">
+        <div
+          className={`pointer-events-none fixed z-30 flex flex-col gap-2 ${
+            isTouchMode && viewport.isCompactPhone
+              ? 'left-2.5 top-2.5 max-w-[175px]'
+              : 'left-4 top-4 max-w-[280px]'
+          }`}
+        >
           <SaveControlBar
             status={saveStatus}
             lastSavedAt={lastSavedAt}
@@ -2576,7 +3139,20 @@ export default function App() {
             }}
           />
 
-          {!activeHouseSession && activeMission && (
+          {isTouchMode && !activeHouseSession && (
+            <div className="pointer-events-none mt-0.5">
+              <Minimap
+                playerX={hud.playerX}
+                playerZ={hud.playerZ}
+                playerYaw={hud.playerYaw}
+                entities={hud.minimapEntities}
+                territoryControl={gameState.territoryControl}
+                size={viewport.isCompactPhone ? 86 : 110}
+              />
+            </div>
+          )}
+
+          {!activeHouseSession && activeMission && !(isTouchMode && viewport.isCompactPhone) && (
             <div className="rounded-lg border border-white/10 bg-zinc-950/78 px-3.5 py-2.5 shadow-xl">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
                 <Compass className="h-3.5 w-3.5 text-amber-400" />
@@ -2598,7 +3174,7 @@ export default function App() {
             </div>
           )}
 
-          {!activeHouseSession && (
+          {!activeHouseSession && !isTouchMode && (
             <div className="rounded-lg border border-white/10 bg-zinc-950/75 px-3.5 py-2.5 shadow-xl">
               <div className="flex items-center gap-2 text-xs font-bold text-sky-300">
                 <Info className="h-3.5 w-3.5 text-sky-400" />
@@ -2653,27 +3229,45 @@ export default function App() {
 
       {/* Top-Right Cash, Bank & Level */}
       {hudVisible && (
-        <div className="pointer-events-none fixed right-4 top-4 z-20 flex flex-col items-end gap-2">
-          <div className="flex items-center gap-2.5 rounded-lg border border-white/15 bg-zinc-950/78 px-3.5 py-1.5 shadow-xl">
-            <span className="flex h-6 w-7 items-center justify-center rounded bg-emerald-600/90 text-xs font-extrabold text-white shadow">
+        <div
+          className={`pointer-events-none fixed z-20 flex flex-col items-end gap-1.5 ${
+            isTouchMode && viewport.isCompactPhone ? 'right-2.5 top-2.5' : 'right-4 top-4 gap-2'
+          }`}
+        >
+          <div
+            className={`flex items-center gap-2 rounded-lg border border-white/15 bg-zinc-950/78 shadow-xl ${
+              isTouchMode && viewport.isCompactPhone ? 'px-2.5 py-1' : 'gap-2.5 px-3.5 py-1.5'
+            }`}
+          >
+            <span className="flex h-5 w-6 items-center justify-center rounded bg-emerald-600/90 text-[11px] font-extrabold text-white shadow">
               $
             </span>
-            <strong className="font-mono-num text-lg font-extrabold tracking-tight text-emerald-400">
+            <strong
+              className={`font-mono-num font-extrabold tracking-tight text-emerald-400 ${
+                isTouchMode && viewport.isCompactPhone ? 'text-sm' : 'text-lg'
+              }`}
+            >
               ${gameState.cash.toLocaleString('de-DE')}
             </strong>
-            <span className="ml-1 flex items-center gap-1 border-l border-white/15 pl-2.5 text-[11px] text-sky-300">
+            <span className="ml-0.5 flex items-center gap-1 border-l border-white/15 pl-2 text-[11px] text-sky-300">
               <Landmark className="h-3 w-3" />
               <span className="font-mono-num">${gameState.bank.toLocaleString('de-DE')}</span>
             </span>
           </div>
 
-          <div className="flex min-w-[168px] items-center gap-2.5 rounded-lg border border-white/15 bg-zinc-950/78 px-3 py-1.5 shadow-xl">
-            <Star className="h-6 w-6 shrink-0 fill-amber-400 text-amber-300 drop-shadow" />
+          <div
+            className={`flex items-center gap-2 rounded-lg border border-white/15 bg-zinc-950/78 shadow-xl ${
+              isTouchMode && viewport.isCompactPhone
+                ? 'min-w-[138px] px-2.5 py-1'
+                : 'min-w-[168px] gap-2.5 px-3 py-1.5'
+            }`}
+          >
+            <Star className="h-5 w-5 shrink-0 fill-amber-400 text-amber-300 drop-shadow" />
             <div className="flex-1">
-              <div className="flex items-center justify-between text-xs font-bold text-amber-300">
+              <div className="flex items-center justify-between text-[11px] font-bold text-amber-300">
                 <span>Lvl. {gameState.level}</span>
                 <span className="font-mono-num text-[10px] font-medium text-zinc-300">
-                  Tag {gameState.day} · {formattedClock}
+                  T{gameState.day} · {formattedClock}
                 </span>
               </div>
               <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
@@ -2682,16 +3276,20 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 rounded border border-white/10 bg-zinc-950/75 px-2.5 py-0.5 text-[11px] font-medium text-amber-200/90">
+          <div className="flex items-center gap-1.5 rounded border border-white/10 bg-zinc-950/75 px-2 py-0.5 text-[10px] font-medium text-amber-200/90 sm:text-[11px]">
             <span>{DISTRICTS[hud.district].name}</span>
             <span className="text-zinc-500">·</span>
             <span className="text-red-300">
               Benzie {gameState.benzieRep >= 0 ? `+${gameState.benzieRep}` : gameState.benzieRep}
             </span>
-            <span className="text-zinc-500">·</span>
-            <span className="font-mono-num text-emerald-300">
-              {getUnlockedDistrictCount(gameState)}/8 Gebiete
-            </span>
+            {!viewport.isCompactPhone && (
+              <>
+                <span className="text-zinc-500">·</span>
+                <span className="font-mono-num text-emerald-300">
+                  {getUnlockedDistrictCount(gameState)}/8 Gebiete
+                </span>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2741,11 +3339,13 @@ export default function App() {
           onSendMessage={(msg) => multiplayerClient.sendChatMessage(msg)}
           cheatsEnabled={activeWorld.cheatsEnabled}
           isAdmin={activeWorld.myRole === 'besitzer' || activeWorld.myRole === 'administrator'}
+          isTouchMode={isTouchMode}
+          isCompactPhone={viewport.isCompactPhone}
         />
       )}
 
-      {/* Minimap */}
-      {hudVisible && !activeHouseSession && (
+      {/* Desktop Bottom-Left Minimap (hidden here in Touch mode; rendered cleanly top-left above joystick) */}
+      {hudVisible && !activeHouseSession && !isTouchMode && (
         <div className="fixed bottom-4 left-4 z-20 flex flex-col items-start gap-1">
           <Minimap
             playerX={hud.playerX}
@@ -2761,32 +3361,11 @@ export default function App() {
         </div>
       )}
 
-      {/* [E] Prompt */}
-      {hudVisible && !isModalOpen && hud.nearestInteraction && (
+      {/* Desktop [E] Prompt (Touch mode uses the dedicated bottom-right Interagieren button) */}
+      {hudVisible && !isModalOpen && !isTouchMode && hud.nearestInteraction && (
         <div className="fixed bottom-28 left-1/2 z-20 -translate-x-1/2">
           <button
-            onClick={() => {
-              const target = hud.nearestInteraction!;
-              soundEngine.playClick();
-              if (target.kind === 'shop' && target.id) {
-                if (document.pointerLockElement) document.exitPointerLock();
-                setActiveShopModalId(target.id);
-              } else if (target.kind === 'house' && target.id) {
-                if (HOUSE_BY_ID[target.id]?.isStarterHouse) {
-                  handleEnterOwnHouse(target.id, false);
-                } else {
-                  setActiveHouseModalId(target.id);
-                }
-              } else if (target.kind === 'house_exit') {
-                handleExitHouse();
-              } else if (target.kind === 'house_pot' && target.id) {
-                setActivePotId(target.id);
-              } else if (target.kind === 'house_mixer' && target.id) {
-                setActiveMixerId(target.id);
-              } else {
-                setActiveInteraction(target);
-              }
-            }}
+            onClick={() => handleInteractTarget(hud.nearestInteraction!)}
             className="flex items-center gap-3 rounded-lg border border-emerald-500/80 bg-zinc-950/90 px-4 py-2 text-left shadow-xl hover:bg-zinc-900"
           >
             <span className="font-mono-num rounded bg-emerald-600 px-2 py-0.5 text-xs font-bold text-white">
@@ -2800,58 +3379,94 @@ export default function App() {
         </div>
       )}
 
-      {/* Hotbar */}
+      {/* Hotbar (Adapts cleanly between Desktop and Phone/Tablet Touch layouts) */}
       {hudVisible && !activeHouseSession ? (
-        <div className="fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5">
-          <div className="flex items-center gap-2 text-[10px] font-medium text-zinc-300 drop-shadow">
+        <div
+          className={`fixed left-1/2 z-20 flex -translate-x-1/2 flex-col items-center gap-1.5 ${
+            isTouchMode
+              ? viewport.isPortrait
+                ? 'bottom-40 max-w-[94vw]'
+                : 'bottom-3 max-w-[calc(100vw-310px)]'
+              : 'bottom-4'
+          }`}
+        >
+          <div
+            className={`flex flex-wrap items-center justify-center gap-2 font-medium text-zinc-300 drop-shadow ${
+              isTouchMode ? 'text-[10px]' : 'text-[10px]'
+            }`}
+          >
             <span>
               Rucksack {getBackpackCount(gameState.backpack)}/{getBackpackCapacity(gameState)}
             </span>
+            {!viewport.isCompactPhone && (
+              <>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('orders');
+                    setTabletOpen(true);
+                  }}
+                  className="underline decoration-white/30 hover:text-white"
+                >
+                  Aufträge
+                </button>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('factions');
+                    setTabletOpen(true);
+                  }}
+                  className="text-red-200 underline decoration-red-400/50 hover:text-white"
+                >
+                  Benzie-Kartell
+                </button>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('empire');
+                    setTabletOpen(true);
+                  }}
+                  className="underline decoration-white/30 hover:text-white"
+                >
+                  Geschäfte
+                </button>
+                <span>·</span>
+              </>
+            )}
             <span>·</span>
             <button
               onClick={() => {
-                setTabletTab('orders');
-                setTabletOpen(true);
+                if (document.pointerLockElement) document.exitPointerLock();
+                setGarageOpen(true);
               }}
-              className="underline decoration-white/30 hover:text-white"
+              className="font-bold text-amber-300 underline decoration-amber-400/50 hover:text-amber-200"
             >
-              Aufträge
+              Garage ({(gameState.ownedVehicles ?? []).length})
             </button>
-            <span>·</span>
-            <button
-              onClick={() => {
-                setTabletTab('factions');
-                setTabletOpen(true);
-              }}
-              className="text-red-200 underline decoration-red-400/50 hover:text-white"
-            >
-              Benzie-Kartell
-            </button>
-            <span>·</span>
-            <button
-              onClick={() => {
-                setTabletTab('empire');
-                setTabletOpen(true);
-              }}
-              className="underline decoration-white/30 hover:text-white"
-            >
-              Geschäfte
-            </button>
-            <span>·</span>
-            <button
-              onClick={() => {
-                setTabletTab('map');
-                setTabletOpen(true);
-              }}
-              className="underline decoration-white/30 hover:text-white"
-            >
-              Karte [M]
-            </button>
+            {!isTouchMode && (
+              <>
+                <span>·</span>
+                <button
+                  onClick={() => {
+                    setTabletTab('map');
+                    setTabletOpen(true);
+                  }}
+                  className="underline decoration-white/30 hover:text-white"
+                >
+                  Karte [M]
+                </button>
+              </>
+            )}
           </div>
 
-          <div className="flex items-end gap-2">
+          <div
+            className={`flex items-end ${
+              isTouchMode ? 'gap-1.5 overflow-x-auto px-1' : 'gap-2'
+            }`}
+          >
             {Array.from({ length: 8 }).map((_, slotIdx) => {
               const isSelected = selectedSlot === slotIdx;
+              const slotSize = isTouchMode ? (viewport.isCompactPhone ? 'h-10 w-10' : 'h-11 w-11') : 'h-14 w-14';
               if (slotIdx === 0) {
                 return (
                   <button
@@ -2862,18 +3477,20 @@ export default function App() {
                       setTabletOpen(true);
                     }}
                     title="Smartphone / Tablet öffnen (1 oder Tab)"
-                    className="group flex flex-col items-center"
+                    className="group flex shrink-0 flex-col items-center"
                   >
                     <div
-                      className={`relative flex h-14 w-14 items-center justify-center rounded-lg border-2 bg-zinc-950/78 shadow-lg transition-colors ${
+                      className={`relative flex ${slotSize} items-center justify-center rounded-lg border-2 bg-zinc-950/78 shadow-lg transition-colors ${
                         isSelected ? 'border-white bg-zinc-900/90' : 'border-white/20 hover:border-white/50'
                       }`}
                     >
-                      <Smartphone className="h-7 w-7 text-sky-400" />
+                      <Smartphone className={isTouchMode ? 'h-5 w-5 text-sky-400' : 'h-7 w-7 text-sky-400'} />
                     </div>
-                    <span className="font-mono-num mt-0.5 text-[11px] font-bold text-white drop-shadow">
-                      1
-                    </span>
+                    {!isTouchMode && (
+                      <span className="font-mono-num mt-0.5 text-[11px] font-bold text-white drop-shadow">
+                        1
+                      </span>
+                    )}
                   </button>
                 );
               }
@@ -2887,29 +3504,31 @@ export default function App() {
                   key={slotIdx}
                   onClick={() => {
                     setSelectedSlot(slotIdx);
-                    if (item) {
+                    if (item && !isTouchMode) {
                       setTabletTab('inventory');
                       setTabletOpen(true);
                     }
                   }}
                   title={item ? `${item.name} (${qty}x)` : `Leerer Slot ${slotIdx + 1}`}
-                  className="group flex flex-col items-center"
+                  className="group flex shrink-0 flex-col items-center"
                 >
                   <div
-                    className={`relative flex h-14 w-14 items-center justify-center rounded-lg border-2 bg-zinc-950/75 shadow-lg transition-colors ${
+                    className={`relative flex ${slotSize} items-center justify-center rounded-lg border-2 bg-zinc-950/75 shadow-lg transition-colors ${
                       isSelected ? 'border-white bg-zinc-900/88' : 'border-white/20 hover:border-white/45'
                     }`}
                   >
                     {item && <HotbarItemIcon itemId={item.id} color={item.color} />}
                     {qty > 0 && (
-                      <span className="font-mono-num absolute bottom-0.5 right-1 text-[11px] font-bold text-white drop-shadow">
+                      <span className="font-mono-num absolute bottom-0.5 right-1 text-[10px] font-bold text-white drop-shadow">
                         {qty}
                       </span>
                     )}
                   </div>
-                  <span className="font-mono-num mt-0.5 text-[11px] font-bold text-zinc-200 drop-shadow">
-                    {slotIdx + 1}
-                  </span>
+                  {!isTouchMode && (
+                    <span className="font-mono-num mt-0.5 text-[11px] font-bold text-zinc-200 drop-shadow">
+                      {slotIdx + 1}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -2924,8 +3543,8 @@ export default function App() {
         </button>
       ) : null}
 
-      {/* Keybind Hints */}
-      {hudVisible && (
+      {/* Desktop Keybind Hints (strictly hidden on Touch devices) */}
+      {hudVisible && !isTouchMode && (
         <div className="fixed bottom-4 right-4 z-20 flex flex-col items-start gap-1.5 text-xs font-medium text-zinc-100">
           <div className="flex items-center gap-2">
             <span className="font-mono-num flex h-5 min-w-5 items-center justify-center rounded bg-zinc-900/90 px-1.5 text-[11px] font-bold text-white ring-1 ring-white/25">
@@ -2963,6 +3582,44 @@ export default function App() {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Adaptive Touchscreen Overlay (Smartphones & Tablets) */}
+      {isTouchMode && hudVisible && !isModalOpen && (
+        <TouchControlsOverlay
+          touchInputRef={touchInputRef}
+          viewport={viewport}
+          isInVehicle={Boolean(activeVehicleObj)}
+          canEnterNearestVehicle={canEnterNearestVehicle}
+          nearestVehicleName={nearestMultiplayer.nearestVehicle?.name ?? null}
+          isInsideHouse={Boolean(activeHouseSession)}
+          cameraMode={hud.cameraMode}
+          nearestInteraction={hud.nearestInteraction}
+          nearbyPotOverlay={hud.nearbyPotOverlay}
+          useActionLabel={touchUseAction?.label ?? null}
+          onInteract={handleInteractTarget}
+          onHarvestPot={(instId) => {
+            if (activeHouseSession) handleHarvestHousePot(activeHouseSession.houseId, instId);
+          }}
+          onPickupPot={(instId) => {
+            handleRemoveFurniture(instId, true);
+          }}
+          onUseItem={() => {
+            touchUseAction?.run();
+          }}
+          onOpenInventory={() => {
+            soundEngine.playClick();
+            setActiveInteraction(null);
+            setTabletTab('inventory');
+            setTabletOpen(true);
+          }}
+          onOpenTablet={() => {
+            soundEngine.playClick();
+            setActiveInteraction(null);
+            setTabletTab('orders');
+            setTabletOpen(true);
+          }}
+        />
       )}
 
       {/* Interaction Modal */}
@@ -3013,6 +3670,42 @@ export default function App() {
         />
       )}
 
+      {/* Apex Autohaus Dealership Modal */}
+      {dealershipOpen && (
+        <DealershipModal
+          bank={gameState.bank}
+          cash={gameState.cash}
+          ownedCount={(gameState.ownedVehicles ?? []).length}
+          onClose={() => setDealershipOpen(false)}
+          onOpenGarage={() => {
+            setDealershipOpen(false);
+            setGarageOpen(true);
+          }}
+          onBuyVehicle={handleBuyVehicle}
+        />
+      )}
+
+      {/* Personal Vehicle Garage & Keys Modal */}
+      {garageOpen && (
+        <GarageModal
+          vehicles={gameState.ownedVehicles ?? []}
+          isMultiplayer={isMultiplayer}
+          myUserId={currentUser?.id}
+          worldMembers={worldMembers}
+          onClose={() => setGarageOpen(false)}
+          onOpenDealership={() => {
+            setGarageOpen(false);
+            setDealershipOpen(true);
+          }}
+          onSpawnVehicle={handleSpawnVehicle}
+          onStoreVehicle={handleStoreVehicle}
+          onPaintVehicle={handlePaintVehicle}
+          onSellVehicle={handleSellVehicle}
+          onGrantKey={handleGrantVehicleKey}
+          onRevokeKey={handleRevokeVehicleKey}
+        />
+      )}
+
       {/* House Purchase & 3D Preview Modal */}
       {activeHouseModalId && (
         <HouseModal
@@ -3057,12 +3750,15 @@ export default function App() {
             placeBeforeMeTriggerRef.current += 1;
           }}
           onRemoveFurniture={handleRemoveFurniture}
+          onFillPotSoil={handleFillPotSoil}
           onClosePotModal={() => setActivePotId(null)}
           onCloseMixerModal={() => setActiveMixerId(null)}
           onPlantSeed={handlePlantHousePot}
           onHarvestPot={handleHarvestHousePot}
           onRunMixer={handleRunHouseMixer}
           onSetVisitPermission={handleSetVisitPermission}
+          nearbyPotOverlay={hud.nearbyPotOverlay}
+          isTouchMode={isTouchMode}
         />
       )}
 

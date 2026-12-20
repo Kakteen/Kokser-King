@@ -45,6 +45,7 @@ import {
   getUnlockedDistrictCount,
   isDistrictBusinessUnlocked,
 } from '../game/gameLogic';
+import { isIllegalDealerSeed } from '../game/housesData';
 import { DistrictId, FactionId, GameState, MinimapEntity } from '../game/types';
 import { CityMapPanel } from './CityMapPanel';
 
@@ -913,11 +914,12 @@ export const SimulatorTablet: React.FC<SimulatorTabletProps> = ({
                   Schwarzmarkt-Kurier (Direktlieferung +15% Gebühr)
                 </h3>
                 <p className="text-xs text-zinc-400">
-                  Bestelle Rohstoffe direkt in deinen Rucksack (Bargeld), oder kaufe vor Ort bei{' '}
-                  {SUPPLIERS.map((s) => s.name).join(' / ')} zum Normalpreis.
+                  Bestelle legale Vorstufen direkt in deinen Rucksack. Samen gibt es{' '}
+                  <strong className="text-emerald-400">ausschließlich persönlich beim illegalen Händler</strong>{' '}
+                  ({SUPPLIERS.map((s) => s.name).join(' / ')}). Verkaufbare Früchte müssen selbst angebaut werden.
                 </p>
                 {Object.values(ITEMS)
-                  .filter((i) => i.buyPrice > 0)
+                  .filter((i) => i.buyPrice > 0 && i.category !== 'product' && !isIllegalDealerSeed(i.id))
                   .map((item) => {
                     const deliveryPrice = Math.round(item.buyPrice * 1.15);
                     const locked = state.level < item.minLevel;

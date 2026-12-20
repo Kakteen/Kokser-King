@@ -9,10 +9,13 @@ import {
   POLICE_PATROL_ROUTES,
   ROADS,
   SHIPPING_CONTAINERS,
+  clampCameraPosition,
+  clampInteriorCameraSegment,
   hasLineOfSight,
   resolveCircleCollisions,
   resolvePlayerMovement,
 } from './cityLayout';
+import type { ControlInputMode, TouchInputState } from './touchControls';
 import {
   CARTEL_NPCS,
   DISTRICTS,
@@ -30,6 +33,8 @@ import {
   HOUSE_BY_ID,
   HOUSES,
   clampInsideHouse,
+  computePlantGrowthStatus,
+  validateFurniturePlacement,
 } from './housesData';
 import {
   HouseExteriorRig,
@@ -48,7 +53,10 @@ import {
   CharacterRig,
   DistrictGateRig,
   DriveableVehicleRig,
+  FountainJetRig,
   PoliceCarRig,
+  SeagullRig,
+  TrafficCarRig,
   TrafficLightRig,
   createAtmTerminal,
   createBuildingGroup,
@@ -58,9 +66,12 @@ import {
   createCityPark,
   createDistrictGate,
   createDiverseTrees,
-  createDriveableVehicleRig,
   createFireHydrant,
+  createFloatingCloud,
+  createFountainJet,
+  createHarborBoat,
   createManhole,
+  createMarketStall,
   createMountainRing,
   createNameplateSprite,
   createParkedSedan,
@@ -68,9 +79,11 @@ import {
   createPowerBox,
   createPowerLines,
   createRoundabout,
+  createSeagullRig,
   createShippingContainer,
   createStreetBench,
   createStreetLamp,
+  createTrafficCarRig,
   createTrafficLight,
   createTrafficSign,
   createTrashCan,
@@ -78,6 +91,17 @@ import {
   createUtilityPole,
   createWaterTower,
 } from './models';
+import {
+  createDealershipBuildingGroup,
+  createDetailedVehicleRig,
+  type DetailedVehicleRig,
+} from './dealershipModels';
+import {
+  DEALERSHIP_CONFIG,
+  LOCKED_VEHICLE_MESSAGE,
+  isVehicleAccessAllowed,
+  resolveVehicleStats,
+} from './vehiclesData';
 import type { RemotePlayerPresence, WorldVehicleState } from './multiplayerTypes';
 import {
   DistrictId,
@@ -85,6 +109,7 @@ import {
   HouseSessionState,
   InteractionTarget,
   MinimapEntity,
+  NearbyPotOverlay,
   PlacedFurnitureItem,
   RuntimeHudSnapshot,
 } from './types';
@@ -128,6 +153,7 @@ interface GameWorldCanvasProps {
     moving: boolean;
   }) => void;
   onVehicleToggle?: (vehicleId: string | null, dropX?: number, dropZ?: number) => void;
+  onVehicleLocked?: (message: string) => void;
   onVehicleMoveEmit?: (payload: { vehicleId: string; x: number; z: number; yaw: number }) => void;
   onTradeWithPlayer?: (player: RemotePlayerPresence) => void;
   onNearestMultiplayerChange?: (info: {
@@ -142,6 +168,9 @@ interface GameWorldCanvasProps {
   onPlaceFurnitureAt?: (itemId: string, x: number, y: number, z: number, rotY: number, floor: number) => void;
   onMoveFurnitureAt?: (instanceId: string, x: number, y: number, z: number, rotY: number, floor: number) => void;
   onRemoveFurnitureAt?: (instanceId: string) => void;
+  onPlacementInvalid?: (reason: string) => void;
+  inputMode?: ControlInputMode;
+  touchInputRef?: React.MutableRefObject<TouchInputState>;
 }
 
 // Pre-allocated math helpers outside the render loop (zero GC)
@@ -150,26 +179,28 @@ const _right = new THREE.Vector3();
 const _move = new THREE.Vector3();
 const _camTarget = new THREE.Vector3();
 const _camPos = new THREE.Vector3();
+const _camSafeOut = { x: 0, y: 0, z: 0 };
+const _intCamOut = { x: 0, z: 0 };
 const _sunDirVec = new THREE.Vector3();
-const _zenithDay = new THREE.Color('#1d4ed8');
-const _zenithSunset = new THREE.Color('#3b285c');
+const _zenithDay = new THREE.Color('#0284c7');
+const _zenithSunset = new THREE.Color('#4c1d95');
 const _zenithNight = new THREE.Color('#050814');
-const _midDay = new THREE.Color('#60a5fa');
-const _midSunset = new THREE.Color('#c85a6f');
+const _midDay = new THREE.Color('#38bdf8');
+const _midSunset = new THREE.Color('#ec4899');
 const _midNight = new THREE.Color('#0f172a');
-const _horDay = new THREE.Color('#bae6fd');
+const _horDay = new THREE.Color('#e0f2fe');
 const _horSunset = new THREE.Color('#fb923c');
 const _horNight = new THREE.Color('#1e293b');
-const _fogDay = new THREE.Color('#93c5fd');
-const _fogSunset = new THREE.Color('#d97757');
+const _fogDay = new THREE.Color('#bae6fd');
+const _fogSunset = new THREE.Color('#fb923c');
 const _fogNight = new THREE.Color('#090d16');
 const _skyCur = new THREE.Color();
-const _sunColorDay = new THREE.Color('#fffbeb');
-const _sunColorSunset = new THREE.Color('#ffb347');
+const _sunColorDay = new THREE.Color('#ffffff');
+const _sunColorSunset = new THREE.Color('#fdba74');
 const _sunColorNight = new THREE.Color('#60a5fa');
 const _sunCur = new THREE.Color();
-const _hemiSkyDay = new THREE.Color('#bae6fd');
-const _hemiSkySunset = new THREE.Color('#a78bfa');
+const _hemiSkyDay = new THREE.Color('#e0f2fe');
+const _hemiSkySunset = new THREE.Color('#c4b5fd');
 const _hemiSkyNight = new THREE.Color('#334155');
 const _hemiCur = new THREE.Color();
 
@@ -209,6 +240,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
   initialPlayerPos,
   onPlayerMoveEmit,
   onVehicleToggle,
+  onVehicleLocked,
   onVehicleMoveEmit,
   onTradeWithPlayer,
   onNearestMultiplayerChange,
@@ -220,10 +252,17 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
   onPlaceFurnitureAt,
   onMoveFurnitureAt,
   onRemoveFurnitureAt,
+  onPlacementInvalid,
+  inputMode = 'desktop',
+  touchInputRef,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const modalOpenRef = useRef(isModalOpen);
   modalOpenRef.current = isModalOpen;
+  const inputModeRef = useRef<ControlInputMode>(inputMode);
+  inputModeRef.current = inputMode;
+  const touchStatePropRef = useRef(touchInputRef);
+  touchStatePropRef.current = touchInputRef;
 
   const callbacksRef = useRef({
     onHudUpdate,
@@ -240,12 +279,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     onHeatDecay,
     onPlayerMoveEmit,
     onVehicleToggle,
+    onVehicleLocked,
     onVehicleMoveEmit,
     onTradeWithPlayer,
     onNearestMultiplayerChange,
     onPlaceFurnitureAt,
     onMoveFurnitureAt,
     onRemoveFurnitureAt,
+    onPlacementInvalid,
   });
   callbacksRef.current = {
     onHudUpdate,
@@ -262,12 +303,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     onHeatDecay,
     onPlayerMoveEmit,
     onVehicleToggle,
+    onVehicleLocked,
     onVehicleMoveEmit,
     onTradeWithPlayer,
     onNearestMultiplayerChange,
     onPlaceFurnitureAt,
     onMoveFurnitureAt,
     onRemoveFurnitureAt,
+    onPlacementInvalid,
   };
 
   useEffect(() => {
@@ -369,7 +412,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     // 5. Ground, Extended Perimeter, Harbor Ocean & District Pavements
     const outerTerrain = new THREE.Mesh(
       new THREE.PlaneGeometry(1350, 1350),
-      new THREE.MeshStandardMaterial({ color: '#1f2937', roughness: 0.96, metalness: 0.0 })
+      new THREE.MeshToonMaterial({ color: '#4ade80', gradientMap: textures.comicGradient })
     );
     outerTerrain.rotation.x = -Math.PI / 2;
     outerTerrain.position.y = -0.06;
@@ -472,10 +515,12 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
 
     // 6. Buildings & Property Door Beacons
     const neonMeshes: THREE.Mesh[] = [];
+    const archDetailGroups: { group: THREE.Group; x: number; z: number }[] = [];
     for (const b of ALL_BUILDINGS) {
       const built = createBuildingGroup(b, textures);
       cityWorldGroup.add(built.group);
       neonMeshes.push(...built.neonMeshes);
+      archDetailGroups.push({ group: built.detailGroup, x: b.x, z: b.z });
     }
 
     const propertyRings: Record<string, THREE.Mesh> = {};
@@ -510,13 +555,32 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const rig = createHouseExteriorGroup(h, textures, status);
       cityWorldGroup.add(rig.group);
       houseExteriorRigs[h.id] = rig;
+      neonMeshes.push(...rig.glowMeshes);
+      archDetailGroups.push({
+        group: rig.detailGroup,
+        x: h.buildingCenter.x,
+        z: h.buildingCenter.z,
+      });
     }
 
     // 6c. Specialized Shops (Möbelshop, Gartenshop, Samen-Shop)
     for (const shop of WORLD_SHOPS) {
       const rig = createShopExteriorGroup(shop, textures);
       cityWorldGroup.add(rig.group);
+      neonMeshes.push(...rig.glowMeshes);
+      archDetailGroups.push({ group: rig.detailGroup, x: shop.pos.x, z: shop.pos.z });
     }
+
+    // Deduplicate emissive building materials once so shared glass/lamp materials update cleanly per frame
+    const neonMaterialSet = new Set<THREE.MeshStandardMaterial | THREE.MeshToonMaterial>();
+    for (let i = 0; i < neonMeshes.length; i++) {
+      const mat = neonMeshes[i].material;
+      if (mat && 'emissiveIntensity' in mat) {
+        neonMaterialSet.add(mat as THREE.MeshStandardMaterial | THREE.MeshToonMaterial);
+      }
+    }
+    const neonMaterials = Array.from(neonMaterialSet);
+    let archLodTimer = 0.4;
 
     // Visible District Border Gates (barrier arm opens when adjacent districts unlock)
     const districtGates: { def: (typeof DISTRICT_GATES)[number]; rig: DistrictGateRig }[] =
@@ -544,14 +608,36 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createPowerLines(poleCoords.slice(0, 4)));
     cityWorldGroup.add(createPowerLines(poleCoords.slice(4, 8)));
 
-    // 7b. European Roundabouts at Major Intersections (Kreisverkehre)
+    // 7b. European Roundabouts at Major Intersections (Kreisverkehre) + animated fountain jets
     cityWorldGroup.add(createRoundabout(-46, -46, 6.8, textures, 'fountain')); // Downtown Plaza
     cityWorldGroup.add(createRoundabout(46, -46, 6.8, textures, 'obelisk'));   // Financial Hub
     cityWorldGroup.add(createRoundabout(-190, -46, 6.8, textures, 'garden'));  // Vorstadt Green
     cityWorldGroup.add(createRoundabout(190, 46, 6.8, textures, 'fountain'));   // Benzie Plaza
 
+    const fountainJets: FountainJetRig[] = [
+      createFountainJet(-46, -46),
+      createFountainJet(190, 46),
+    ];
+    for (const fj of fountainJets) {
+      cityWorldGroup.add(fj.group);
+    }
+
     // 7c. Lush Organic City Park in Vorstadt (Natural Pond, Walkways, Benches & Shrubbery)
     cityWorldGroup.add(createCityPark(-190, -104, 44, 44, textures, waterMat));
+
+    // 7c-2. Colorful Comic Street Market Stalls (Downtown Plaza & Vorstadt Park edge)
+    const marketStallSpecs: [number, number, number, string, string][] = [
+      [-32, -57, 0, '#ef4444', '#fffbeb'],
+      [-26, -57, 0, '#0ea5e9', '#fffbeb'],
+      [-60, -34, Math.PI, '#f59e0b', '#fffbeb'],
+      [-66, -34, Math.PI, '#10b981', '#fffbeb'],
+      [-172, -80, -Math.PI / 2, '#ec4899', '#fffbeb'],
+      [-172, -74, -Math.PI / 2, '#f97316', '#fffbeb'],
+      [-10, 56, Math.PI, '#8b5cf6', '#fffbeb'],
+    ];
+    for (const [mx, mz, mRot, cA, cB] of marketStallSpecs) {
+      cityWorldGroup.add(createMarketStall(mx, mz, mRot, cA, cB, textures.comicGradient));
+    }
 
     // 7d. Dynamic Traffic Lights with Overhead Gantries at Main Crossings
     const trafficLights: TrafficLightRig[] = [
@@ -780,12 +866,18 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     const vehicleRigMap = new Map<
       string,
       {
-        rig: DriveableVehicleRig;
+        rig: DetailedVehicleRig;
         x: number;
         z: number;
         yaw: number;
+        color: string;
+        model: string;
       }
     >();
+
+    // 8c. Large Modern Comic-3D Apex Autohaus Showroom (Downtown Block x=-71, z=-258)
+    const dealershipBuild = createDealershipBuildingGroup(textures.contactShadow);
+    cityWorldGroup.add(dealershipBuild.group);
 
     // 9. Suppliers
     const supplierRigs: { id: string; rig: CharacterRig; x: number; z: number }[] = SUPPLIERS.map((s) => {
@@ -831,6 +923,288 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         walkPhase: Math.random() * Math.PI * 2,
       };
     });
+
+    // 10b. Living-World Ambient Traffic Cars (comic-styled sedans, hatchbacks & vans)
+    interface AmbientCar {
+      rig: TrafficCarRig;
+      waypoints: { x: number; z: number }[];
+      wpIdx: number;
+      x: number;
+      z: number;
+      yaw: number;
+      speed: number;
+    }
+    const ambientCarRoutes: {
+      color: string;
+      model: 'sedan' | 'hatch' | 'van';
+      speed: number;
+      waypoints: { x: number; z: number }[];
+    }[] = [
+      {
+        color: '#ef4444',
+        model: 'sedan',
+        speed: 9.5,
+        waypoints: [
+          { x: -125, z: -43.2 },
+          { x: 125, z: -43.2 },
+          { x: 125, z: 48.8 },
+          { x: -125, z: 48.8 },
+        ],
+      },
+      {
+        color: '#facc15',
+        model: 'hatch',
+        speed: 8.8,
+        waypoints: [
+          { x: 125, z: -48.8 },
+          { x: -125, z: -48.8 },
+          { x: -125, z: 43.2 },
+          { x: 125, z: 43.2 },
+        ],
+      },
+      {
+        color: '#0ea5e9',
+        model: 'van',
+        speed: 7.4,
+        waypoints: [
+          { x: -250, z: -43.2 },
+          { x: -140, z: -43.2 },
+          { x: -140, z: 43.2 },
+          { x: -250, z: 43.2 },
+        ],
+      },
+      {
+        color: '#10b981',
+        model: 'sedan',
+        speed: 9.2,
+        waypoints: [
+          { x: -2.8, z: -220 },
+          { x: -2.8, z: 215 },
+          { x: 2.8, z: 215 },
+          { x: 2.8, z: -220 },
+        ],
+      },
+      {
+        color: '#f97316',
+        model: 'van',
+        speed: 7.9,
+        waypoints: [
+          { x: 2.8, z: 185 },
+          { x: 2.8, z: -185 },
+          { x: -2.8, z: -185 },
+          { x: -2.8, z: 185 },
+        ],
+      },
+      {
+        color: '#ec4899',
+        model: 'hatch',
+        speed: 8.6,
+        waypoints: [
+          { x: 145, z: -43.2 },
+          { x: 252, z: -43.2 },
+          { x: 252, z: 43.2 },
+          { x: 145, z: 43.2 },
+        ],
+      },
+      {
+        color: '#a855f7',
+        model: 'sedan',
+        speed: 9.8,
+        waypoints: [
+          { x: -96, z: -170 },
+          { x: 96, z: -170 },
+          { x: 96, z: -48.8 },
+          { x: -96, z: -48.8 },
+        ],
+      },
+      {
+        color: '#22c55e',
+        model: 'hatch',
+        speed: 8.2,
+        waypoints: [
+          { x: -137, z: -165 },
+          { x: -137, z: 165 },
+          { x: -143, z: 165 },
+          { x: -143, z: -165 },
+        ],
+      },
+      {
+        color: '#f43f5e',
+        model: 'sedan',
+        speed: 8.4,
+        waypoints: [
+          { x: -96, z: 48.8 },
+          { x: 96, z: 48.8 },
+          { x: 96, z: 170 },
+          { x: -96, z: 170 },
+        ],
+      },
+      {
+        color: '#06b6d4',
+        model: 'van',
+        speed: 7.2,
+        waypoints: [
+          { x: 137, z: 165 },
+          { x: 137, z: -165 },
+          { x: 143, z: -165 },
+          { x: 143, z: 165 },
+        ],
+      },
+    ];
+    const ambientCars: AmbientCar[] = ambientCarRoutes.map((route, idx) => {
+      const start = route.waypoints[idx % route.waypoints.length];
+      const rig = createTrafficCarRig(route.color, route.model, textures.contactShadow, textures.comicGradient);
+      rig.group.position.set(start.x, 0, start.z);
+      cityWorldGroup.add(rig.group);
+      return {
+        rig,
+        waypoints: route.waypoints,
+        wpIdx: (idx + 1) % route.waypoints.length,
+        x: start.x,
+        z: start.z,
+        yaw: 0,
+        speed: route.speed,
+      };
+    });
+
+    // 10c. Living-World Strolling Sidewalk Pedestrians
+    interface AmbientPed {
+      rig: CharacterRig;
+      p1: { x: number; z: number };
+      p2: { x: number; z: number };
+      toP2: boolean;
+      x: number;
+      z: number;
+      speed: number;
+      walkPhase: number;
+    }
+    const pedSpecs: { x1: number; z1: number; x2: number; z2: number; shirt: string; pants: string; hair: string }[] = [
+      { x1: -12, z1: -39.5, x2: -82, z2: -39.5, shirt: '#ef4444', pants: '#1e293b', hair: '#451a03' },
+      { x1: -80, z1: -52.5, x2: -14, z2: -52.5, shirt: '#0ea5e9', pants: '#334155', hair: '#09090b' },
+      { x1: 14, z1: -39.5, x2: 88, z2: -39.5, shirt: '#f59e0b', pants: '#0f172a', hair: '#78350f' },
+      { x1: 88, z1: -52.5, x2: 14, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#27272a' },
+      { x1: -156, z1: -39.5, x2: -228, z2: -39.5, shirt: '#ec4899', pants: '#312e81', hair: '#713f12' },
+      { x1: -228, z1: -52.5, x2: -156, z2: -52.5, shirt: '#8b5cf6', pants: '#18181b', hair: '#09090b' },
+      { x1: -156, z1: 39.5, x2: -225, z2: 39.5, shirt: '#f97316', pants: '#1e293b', hair: '#451a03' },
+      { x1: -14, z1: 39.5, x2: -82, z2: 39.5, shirt: '#14b8a6', pants: '#0f172a', hair: '#1c1917' },
+      { x1: 156, z1: -39.5, x2: 234, z2: -39.5, shirt: '#eab308', pants: '#1e293b', hair: '#3f2d21' },
+      { x1: 234, z1: 39.5, x2: 156, z2: 39.5, shirt: '#f43f5e', pants: '#18181b', hair: '#09090b' },
+      { x1: -6.8, z1: -18, x2: -6.8, z2: 36, shirt: '#3b82f6', pants: '#1e293b', hair: '#78350f' },
+      { x1: 6.8, z1: 36, x2: 6.8, z2: -36, shirt: '#22c55e', pants: '#0f172a', hair: '#27272a' },
+      { x1: -206, z1: -92, x2: -174, z2: -92, shirt: '#fb7185', pants: '#334155', hair: '#451a03' },
+      { x1: -174, z1: -116, x2: -206, z2: -116, shirt: '#38bdf8', pants: '#1e293b', hair: '#78350f' },
+      { x1: -60, z1: 52.5, x2: 60, z2: 52.5, shirt: '#c084fc', pants: '#18181b', hair: '#09090b' },
+      { x1: 6.8, z1: -62, x2: 6.8, z2: -124, shirt: '#fbbf24', pants: '#0f172a', hair: '#27272a' },
+    ];
+    const ambientPeds: AmbientPed[] = pedSpecs.map((sp, i) => {
+      const rig = createCharacterRig({
+        shirtColor: sp.shirt,
+        pantsColor: sp.pants,
+        hairColor: sp.hair,
+        contactShadowTex: textures.contactShadow,
+      });
+      const t = (i * 0.27) % 1;
+      const sx = THREE.MathUtils.lerp(sp.x1, sp.x2, t);
+      const sz = THREE.MathUtils.lerp(sp.z1, sp.z2, t);
+      rig.group.position.set(sx, 0, sz);
+      cityWorldGroup.add(rig.group);
+      return {
+        rig,
+        p1: { x: sp.x1, z: sp.z1 },
+        p2: { x: sp.x2, z: sp.z2 },
+        toP2: i % 2 === 0,
+        x: sx,
+        z: sz,
+        speed: 1.85 + (i % 4) * 0.25,
+        walkPhase: Math.random() * Math.PI * 2,
+      };
+    });
+
+    // 10d. Floating Stylized Comic Clouds
+    const floatingClouds: { group: THREE.Group; speed: number; baseY: number; phase: number }[] = [];
+    for (let i = 0; i < 14; i++) {
+      const scale = 1.6 + (i % 4) * 0.55;
+      const cGroup = createFloatingCloud(scale, textures.comicGradient);
+      const baseY = 74 + (i % 5) * 8;
+      cGroup.position.set(-280 + ((i * 73) % 560), baseY, -260 + ((i * 97) % 520));
+      cityWorldGroup.add(cGroup);
+      floatingClouds.push({
+        group: cGroup,
+        speed: 2.2 + (i % 4) * 0.7,
+        baseY,
+        phase: i * 1.1,
+      });
+    }
+
+    // 10e. Soaring Seagulls over Vorstadt Park & Hafen Waterfront
+    const seagulls: {
+      rig: SeagullRig;
+      cx: number;
+      cz: number;
+      r: number;
+      y: number;
+      angle: number;
+      speed: number;
+      flapSpeed: number;
+    }[] = [];
+    for (let i = 0; i < 10; i++) {
+      const rig = createSeagullRig();
+      const overPark = i < 4;
+      const cx = overPark ? -190 : -110 + (i - 4) * 42;
+      const cz = overPark ? -104 : 260;
+      const r = overPark ? 16 + i * 3 : 22 + (i % 3) * 8;
+      const y = overPark ? 18 + (i % 3) * 4 : 22 + (i % 4) * 5;
+      cityWorldGroup.add(rig.group);
+      seagulls.push({
+        rig,
+        cx,
+        cz,
+        r,
+        y,
+        angle: (i / 10) * Math.PI * 2,
+        speed: 0.35 + (i % 3) * 0.1,
+        flapSpeed: 5.5 + (i % 3) * 1.2,
+      });
+    }
+
+    // 10f. Animated Harbor Boats cruising along South & West Ocean Waterfront
+    const harborBoats: {
+      group: THREE.Group;
+      axis: 'x' | 'z';
+      fixedCoord: number;
+      minCoord: number;
+      maxCoord: number;
+      pos: number;
+      dir: number;
+      speed: number;
+      phase: number;
+    }[] = [
+      {
+        group: createHarborBoat('#ef4444', textures.comicGradient),
+        axis: 'x',
+        fixedCoord: WORLD_HALF_SIZE + 38,
+        minCoord: -260,
+        maxCoord: 260,
+        pos: -80,
+        dir: 1,
+        speed: 8.5,
+        phase: 0,
+      },
+      {
+        group: createHarborBoat('#0ea5e9', textures.comicGradient),
+        axis: 'z',
+        fixedCoord: -WORLD_HALF_SIZE - 42,
+        minCoord: -240,
+        maxCoord: 240,
+        pos: 60,
+        dir: -1,
+        speed: 7.2,
+        phase: 1.7,
+      },
+    ];
+    for (const hb of harborBoats) {
+      cityWorldGroup.add(hb.group);
+    }
 
     // 11. Police Patrols (Cars + Foot Officers with Line-of-Sight & Pursuit AI)
     interface PoliceUnit {
@@ -990,11 +1364,14 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         rotY: number;
         hasPlant: boolean;
         plantedAt: number;
+        soilItemId: string;
+        stageIndex: number;
       }
     >();
     let lastPlantRefreshMs = 0;
-    let placementGhost: { itemId: string; mesh: THREE.Group } | null = null;
+    let placementGhost: { itemId: string; mesh: THREE.Group; isValid: boolean } | null = null;
     let ghostTargetPos = { x: 0, y: 0, z: 0, floor: 0 };
+    const _potProjVec = new THREE.Vector3();
     let lastPlaceBeforeMeTrigger = placeBeforeMeTriggerRef?.current ?? 0;
     const interiorRaycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2(0, 0);
@@ -1056,8 +1433,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           playerState.carSpeed = 0;
           callbacksRef.current.onVehicleToggle?.(null, dropX, dropZ);
         } else if (currentNearestVehicle && !currentNearestVehicle.driverUserId) {
-          playerState.carSpeed = 0;
-          callbacksRef.current.onVehicleToggle?.(currentNearestVehicle.id);
+          const viewerId = currentUserId || 'local';
+          if (!isVehicleAccessAllowed(currentNearestVehicle, viewerId, Date.now())) {
+            callbacksRef.current.onVehicleLocked?.(LOCKED_VEHICLE_MESSAGE);
+          } else {
+            playerState.carSpeed = 0;
+            callbacksRef.current.onVehicleToggle?.(currentNearestVehicle.id);
+          }
         }
         return;
       }
@@ -1083,7 +1465,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     };
 
     const onMouseDown = (e: MouseEvent) => {
-      if (modalOpenRef.current) return;
+      if (inputModeRef.current === 'touch' || modalOpenRef.current) return;
       isDraggingLook = true;
       lastMouseX = e.clientX;
       lastMouseY = e.clientY;
@@ -1106,6 +1488,10 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     };
 
     const onMouseUp = (e: MouseEvent) => {
+      if (inputModeRef.current === 'touch') {
+        isDraggingLook = false;
+        return;
+      }
       const wasDragging = Math.hypot(e.clientX - downMousePos.x, e.clientY - downMousePos.y) > 6;
       isDraggingLook = false;
 
@@ -1117,6 +1503,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       if (!session || session.isPreviewOnly || !pTool) return;
 
       if (pTool.itemId) {
+        const houseDef = HOUSE_BY_ID[session.houseId];
+        if (houseDef) {
+          const check = validateFurniturePlacement(
+            houseDef,
+            activeHouseFurnitureRef?.current ?? [],
+            pTool.itemId,
+            ghostTargetPos.x,
+            ghostTargetPos.z,
+            pTool.rotY,
+            ghostTargetPos.floor
+          );
+          if (!check.valid) {
+            soundEngine.playAlert();
+            callbacksRef.current.onPlacementInvalid?.(
+              check.reason ?? 'Hier kann das Objekt nicht platziert werden.'
+            );
+            return;
+          }
+        }
         callbacksRef.current.onPlaceFurnitureAt?.(
           pTool.itemId,
           ghostTargetPos.x,
@@ -1126,6 +1531,28 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           ghostTargetPos.floor
         );
       } else if (pTool.movingInstanceId) {
+        const houseDef = HOUSE_BY_ID[session.houseId];
+        const movingItems = activeHouseFurnitureRef?.current ?? [];
+        const movingItem = movingItems.find((i) => i.instanceId === pTool.movingInstanceId);
+        if (houseDef && movingItem) {
+          const check = validateFurniturePlacement(
+            houseDef,
+            movingItems,
+            movingItem.itemId,
+            ghostTargetPos.x,
+            ghostTargetPos.z,
+            pTool.rotY,
+            ghostTargetPos.floor,
+            pTool.movingInstanceId
+          );
+          if (!check.valid) {
+            soundEngine.playAlert();
+            callbacksRef.current.onPlacementInvalid?.(
+              check.reason ?? 'Hier kann das Objekt nicht verschoben werden.'
+            );
+            return;
+          }
+        }
         callbacksRef.current.onMoveFurnitureAt?.(
           pTool.movingInstanceId,
           ghostTargetPos.x,
@@ -1154,7 +1581,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (modalOpenRef.current) return;
+      if (inputModeRef.current === 'touch' || modalOpenRef.current) return;
       const rect = renderer.domElement.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1254,6 +1681,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       if (arrestCooldown > 0) arrestCooldown -= dt;
       if (blockedNotifyCooldown > 0) blockedNotifyCooldown -= dt;
       waterUniforms.uTime.value += dt;
+      const elapsed = waterUniforms.uTime.value;
       trafficLightTimer += dt;
       const cycleTime = trafficLightTimer % 14.0;
       for (let i = 0; i < trafficLights.length; i++) {
@@ -1369,6 +1797,65 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const activeHouseDef =
         activeHouseSession && loadedHouseKey ? HOUSE_BY_ID[activeHouseSession.houseId] ?? null : null;
 
+      // Touch & Adaptive Mode Integration (strictly separated from Desktop Mouse/Keyboard)
+      const isTouchMode = inputModeRef.current === 'touch';
+      const tInput = touchStatePropRef.current?.current;
+
+      if (isTouchMode && document.pointerLockElement === renderer.domElement) {
+        document.exitPointerLock();
+      }
+
+      if (!modalOpenRef.current && isTouchMode && tInput) {
+        if (tInput.cameraDeltaYaw !== 0) {
+          playerState.yaw -= tInput.cameraDeltaYaw;
+          tInput.cameraDeltaYaw = 0;
+        }
+        if (tInput.cameraDeltaPitch !== 0) {
+          const minPitch = playerState.cameraMode === 'third' ? -0.35 : -0.95;
+          playerState.pitch = THREE.MathUtils.clamp(
+            playerState.pitch + tInput.cameraDeltaPitch,
+            minPitch,
+            1.05
+          );
+          tInput.cameraDeltaPitch = 0;
+        }
+        if (tInput.cameraModeToggleQueued) {
+          tInput.cameraModeToggleQueued = false;
+          playerState.cameraMode = playerState.cameraMode === 'third' ? 'first' : 'third';
+          if (playerState.cameraMode === 'third' && playerState.pitch < -0.35) {
+            playerState.pitch = -0.35;
+          }
+          playerRig.group.visible = playerState.cameraMode === 'third' && !activeVehicleIdRef?.current;
+        }
+        if (tInput.vehicleToggleQueued) {
+          tInput.vehicleToggleQueued = false;
+          const activeVehIdTouch = activeVehicleIdRef?.current ?? null;
+          if (activeVehIdTouch) {
+            const veh = vehiclesRef?.current?.find((v) => v.id === activeVehIdTouch);
+            const dropX = veh ? veh.x + Math.cos(veh.yaw) * 2.2 : playerState.x;
+            const dropZ = veh ? veh.z - Math.sin(veh.yaw) * 2.2 : playerState.z;
+            playerState.x = dropX;
+            playerState.z = dropZ;
+            playerState.carSpeed = 0;
+            callbacksRef.current.onVehicleToggle?.(null, dropX, dropZ);
+          } else if (currentNearestVehicle && !currentNearestVehicle.driverUserId) {
+            const viewerId = currentUserId || 'local';
+            if (!isVehicleAccessAllowed(currentNearestVehicle, viewerId, Date.now())) {
+              callbacksRef.current.onVehicleLocked?.(LOCKED_VEHICLE_MESSAGE);
+            } else {
+              playerState.carSpeed = 0;
+              callbacksRef.current.onVehicleToggle?.(currentNearestVehicle.id);
+            }
+          }
+        }
+      } else if (tInput) {
+        tInput.jumpQueued = false;
+        tInput.vehicleToggleQueued = false;
+        tInput.cameraModeToggleQueued = false;
+        tInput.cameraDeltaYaw = 0;
+        tInput.cameraDeltaPitch = 0;
+      }
+
       // Keyboard yaw rotation support (Q / E)
       if (!modalOpenRef.current) {
         if (keys['KeyQ']) playerState.yaw += 2.0 * dt;
@@ -1383,6 +1870,10 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         if (keys['KeyS'] || keys['ArrowDown']) moveForward -= 1;
         if (keys['KeyD'] || keys['ArrowRight']) moveRight += 1;
         if (keys['KeyA'] || keys['ArrowLeft']) moveRight -= 1;
+        if (isTouchMode && tInput) {
+          moveForward = THREE.MathUtils.clamp(moveForward + tInput.moveY, -1, 1);
+          moveRight = THREE.MathUtils.clamp(moveRight + tInput.moveX, -1, 1);
+        }
       }
 
       const activeVehId = activeHouseDef ? null : activeVehicleIdRef?.current ?? null;
@@ -1424,7 +1915,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
 
         const ausdauerRank = state.upgrades['ausdauer'] ?? 0;
         isSprinting =
-          (keys['ShiftLeft'] || keys['ShiftRight']) &&
+          (keys['ShiftLeft'] || keys['ShiftRight'] || (isTouchMode && Boolean(tInput?.sprint))) &&
           (moveForward !== 0 || moveRight !== 0) &&
           state.stamina > 2;
         const baseSpeed = 6.8 * (1 + ausdauerRank * 0.08);
@@ -1539,8 +2030,17 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             playerState.z + Math.cos(playerState.yaw) * horiz
           );
           const clampedCam = clampInsideHouse(activeHouseDef, _camPos.x, _camPos.z, 0.35);
-          _camPos.x = clampedCam.x;
-          _camPos.z = clampedCam.z;
+          clampInteriorCameraSegment(
+            playerState.x,
+            playerState.z,
+            clampedCam.x,
+            clampedCam.z,
+            interiorBuild.wallColliders,
+            currentHouseFloor,
+            _intCamOut
+          );
+          _camPos.x = _intCamOut.x;
+          _camPos.z = _intCamOut.z;
           camera.position.lerp(_camPos, Math.min(1, dt * 12));
           _camTarget.set(
             playerState.x - Math.sin(playerState.yaw) * 1.8,
@@ -1558,29 +2058,36 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           camera.lookAt(_camTarget);
         }
 
-        // Sync placed 3D furniture & refresh live pot growth every 2s
+        // Sync placed 3D furniture & refresh live pot visuals on soil/stage transitions
         const activeItems = activeHouseFurnitureRef?.current ?? [];
         const activeIds = new Set<string>();
-        const needPlantRefresh = now - lastPlantRefreshMs > 2000;
+        const needPlantRefresh = now - lastPlantRefreshMs > 1000;
         if (needPlantRefresh) lastPlantRefreshMs = now;
+        const wallClockNow = Date.now();
 
         for (const item of activeItems) {
           activeIds.add(item.instanceId);
           const existing = furnitureMeshMap.get(item.instanceId);
           const hasPlant = Boolean(item.plant);
           const plantedAt = item.plant?.plantedAt ?? 0;
+          const soilItemId = item.soilItemId ?? '';
+          const stageIndex = item.plant
+            ? computePlantGrowthStatus(item.plant, wallClockNow).stageIndex
+            : -1;
 
           if (
             !existing ||
             existing.itemId !== item.itemId ||
             existing.hasPlant !== hasPlant ||
             existing.plantedAt !== plantedAt ||
-            (hasPlant && needPlantRefresh)
+            existing.soilItemId !== soilItemId ||
+            existing.stageIndex !== stageIndex ||
+            (hasPlant && needPlantRefresh && existing.stageIndex !== stageIndex)
           ) {
             if (existing) {
               furnitureGroup.remove(existing.group);
             }
-            const mesh = createFurnitureMesh(item.itemId, item.plant);
+            const mesh = createFurnitureMesh(item.itemId, item.plant, item.soilItemId);
             mesh.position.set(item.x, item.y, item.z);
             mesh.rotation.y = item.rotY;
             furnitureGroup.add(mesh);
@@ -1593,6 +2100,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
               rotY: item.rotY,
               hasPlant,
               plantedAt,
+              soilItemId,
+              stageIndex,
             });
           } else {
             existing.group.position.set(item.x, item.y, item.z);
@@ -1636,7 +2145,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           }
           const snappedX = Math.round(gx * 4) / 4;
           const snappedZ = Math.round(gz * 4) / 4;
-          const clampedG = clampInsideHouse(activeHouseDef, snappedX, snappedZ, 0.65);
+          const clampedG = clampInsideHouse(activeHouseDef, snappedX, snappedZ, 0.55);
           ghostTargetPos = {
             x: clampedG.x,
             y: currentHouseFloor * activeHouseDef.floorHeight,
@@ -1644,21 +2153,42 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             floor: currentHouseFloor,
           };
 
+          const ghostCheck = validateFurniturePlacement(
+            activeHouseDef,
+            activeItems,
+            ghostItemId,
+            ghostTargetPos.x,
+            ghostTargetPos.z,
+            pTool?.rotY ?? 0,
+            ghostTargetPos.floor,
+            pTool?.movingInstanceId ?? undefined
+          );
+
           if (!placementGhost || placementGhost.itemId !== ghostItemId) {
             if (placementGhost) interiorWorldGroup.remove(placementGhost.mesh);
             const gMesh = createFurnitureMesh(ghostItemId);
+            const tintColor = ghostCheck.valid ? '#22c55e' : '#ef4444';
             gMesh.traverse((obj) => {
               if ((obj as THREE.Mesh).isMesh) {
                 const m = ((obj as THREE.Mesh).material as THREE.MeshStandardMaterial).clone();
                 m.transparent = true;
-                m.opacity = 0.52;
-                m.emissive = new THREE.Color('#06b6d4');
-                m.emissiveIntensity = 0.35;
+                m.opacity = 0.56;
+                m.emissive = new THREE.Color(tintColor);
+                m.emissiveIntensity = 0.5;
                 (obj as THREE.Mesh).material = m;
               }
             });
             interiorWorldGroup.add(gMesh);
-            placementGhost = { itemId: ghostItemId, mesh: gMesh };
+            placementGhost = { itemId: ghostItemId, mesh: gMesh, isValid: ghostCheck.valid };
+          } else if (placementGhost.isValid !== ghostCheck.valid) {
+            const tintColor = ghostCheck.valid ? '#22c55e' : '#ef4444';
+            placementGhost.mesh.traverse((obj) => {
+              if ((obj as THREE.Mesh).isMesh) {
+                const m = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial;
+                m.emissive?.set(tintColor);
+              }
+            });
+            placementGhost.isValid = ghostCheck.valid;
           }
           placementGhost.mesh.position.set(ghostTargetPos.x, ghostTargetPos.y, ghostTargetPos.z);
           placementGhost.mesh.rotation.y = pTool?.rotY ?? 0;
@@ -1671,7 +2201,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             activeHouseDef,
             playerState.x - Math.sin(playerState.yaw) * 1.8,
             playerState.z - Math.cos(playerState.yaw) * 1.8,
-            0.65
+            0.55
           );
           ghostTargetPos = {
             x: clampedG.x,
@@ -1688,43 +2218,87 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
               activeHouseDef,
               Math.round((playerState.x - Math.sin(playerState.yaw) * 2.1) * 4) / 4,
               Math.round((playerState.z - Math.cos(playerState.yaw) * 2.1) * 4) / 4,
-              0.65
+              0.55
             );
             const frontY = currentHouseFloor * activeHouseDef.floorHeight;
             if (pTool.itemId) {
-              callbacksRef.current.onPlaceFurnitureAt?.(
+              const check = validateFurniturePlacement(
+                activeHouseDef,
+                activeItems,
                 pTool.itemId,
                 frontPos.x,
-                frontY,
                 frontPos.z,
                 pTool.rotY,
                 currentHouseFloor
               );
+              if (!check.valid) {
+                soundEngine.playAlert();
+                callbacksRef.current.onPlacementInvalid?.(
+                  check.reason ?? 'Hier kann das Objekt nicht platziert werden.'
+                );
+              } else {
+                callbacksRef.current.onPlaceFurnitureAt?.(
+                  pTool.itemId,
+                  frontPos.x,
+                  frontY,
+                  frontPos.z,
+                  pTool.rotY,
+                  currentHouseFloor
+                );
+              }
             } else if (pTool.movingInstanceId) {
-              callbacksRef.current.onMoveFurnitureAt?.(
-                pTool.movingInstanceId,
-                frontPos.x,
-                frontY,
-                frontPos.z,
-                pTool.rotY,
-                currentHouseFloor
-              );
+              const movingItem = activeItems.find((i) => i.instanceId === pTool.movingInstanceId);
+              if (movingItem) {
+                const check = validateFurniturePlacement(
+                  activeHouseDef,
+                  activeItems,
+                  movingItem.itemId,
+                  frontPos.x,
+                  frontPos.z,
+                  pTool.rotY,
+                  currentHouseFloor,
+                  pTool.movingInstanceId
+                );
+                if (!check.valid) {
+                  soundEngine.playAlert();
+                  callbacksRef.current.onPlacementInvalid?.(
+                    check.reason ?? 'Hier kann das Objekt nicht verschoben werden.'
+                  );
+                } else {
+                  callbacksRef.current.onMoveFurnitureAt?.(
+                    pTool.movingInstanceId,
+                    frontPos.x,
+                    frontY,
+                    frontPos.z,
+                    pTool.rotY,
+                    currentHouseFloor
+                  );
+                }
+              }
             }
           }
         }
       } else if (activeVeh) {
-        // Vehicle Physics
+        // Vehicle Physics (using each vehicle's real catalog stats!)
         playerRig.group.visible = false;
-        const accel = moveForward > 0 ? 22 : moveForward < 0 ? -16 : 0;
+        const vehStats = resolveVehicleStats(activeVeh.model);
+        const topSpeed = activeVeh.topSpeed || vehStats.topSpeed;
+        const accelRate = activeVeh.acceleration || vehStats.acceleration;
+        const handlingRate = activeVeh.handling || vehStats.handling;
+        const accel = moveForward > 0 ? accelRate : moveForward < 0 ? -(accelRate * 0.72) : 0;
         if (accel !== 0) {
-          playerState.carSpeed = THREE.MathUtils.clamp(playerState.carSpeed + accel * dt, -9.5, 19.5);
+          playerState.carSpeed = THREE.MathUtils.clamp(
+            playerState.carSpeed + accel * dt,
+            -Math.max(8, topSpeed * 0.45),
+            topSpeed
+          );
         } else {
-          playerState.carSpeed *= Math.max(0, 1 - 3.6 * dt);
+          playerState.carSpeed *= Math.max(0, 1 - 3.4 * dt);
         }
 
         if (Math.abs(playerState.carSpeed) > 0.35) {
           const steerDir = playerState.carSpeed >= 0 ? -1 : 1;
-          activeVeh.yaw += moveRight * steerDir * 2.1 * dt;
+          activeVeh.yaw += moveRight * steerDir * handlingRate * dt;
         }
 
         const nx = activeVeh.x + Math.sin(activeVeh.yaw) * playerState.carSpeed * dt;
@@ -1747,7 +2321,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           }
         }
 
-        // 3rd/1st Person Vehicle Camera
+        // 3rd/1st Person Vehicle Camera (clamped against buildings & ground)
         const camDist = playerState.cameraMode === 'third' ? 8.6 : 0.4;
         const camHeight = playerState.cameraMode === 'third' ? 3.2 + Math.sin(playerState.pitch) * 3.0 : 1.35;
         if (playerState.cameraMode === 'third') {
@@ -1756,6 +2330,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             Math.max(1.4, camHeight),
             activeVeh.z + Math.cos(playerState.yaw) * camDist
           );
+          clampCameraPosition(activeVeh.x, 1.4, activeVeh.z, _camPos.x, _camPos.y, _camPos.z, _camSafeOut);
+          _camPos.set(_camSafeOut.x, Math.max(1.15, _camSafeOut.y), _camSafeOut.z);
           camera.position.lerp(_camPos, Math.min(1, dt * 10));
           _camTarget.set(activeVeh.x, 1.25, activeVeh.z);
           camera.lookAt(_camTarget);
@@ -1772,7 +2348,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         playerRig.group.visible = playerState.cameraMode === 'third';
         const ausdauerRank = state.upgrades['ausdauer'] ?? 0;
         isSprinting =
-          (keys['ShiftLeft'] || keys['ShiftRight']) &&
+          (keys['ShiftLeft'] || keys['ShiftRight'] || (isTouchMode && Boolean(tInput?.sprint))) &&
           (moveForward !== 0 || moveRight !== 0) &&
           state.stamina > 2;
 
@@ -1822,7 +2398,9 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             (playerState.yaw + Math.PI - playerRig.group.rotation.y) * Math.min(1, dt * 4);
         }
 
-        if (!modalOpenRef.current && keys['Space'] && playerState.grounded) {
+        const wantJump = keys['Space'] || (isTouchMode && Boolean(tInput?.jumpQueued));
+        if (tInput) tInput.jumpQueued = false;
+        if (!modalOpenRef.current && wantJump && playerState.grounded) {
           playerState.vy = 7.4;
           playerState.grounded = false;
         }
@@ -1848,6 +2426,16 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             Math.max(1.1, playerState.y + camHeight),
             playerState.z + Math.cos(playerState.yaw) * horiz
           );
+          clampCameraPosition(
+            playerState.x,
+            playerState.y + 1.55,
+            playerState.z,
+            _camPos.x,
+            _camPos.y,
+            _camPos.z,
+            _camSafeOut
+          );
+          _camPos.set(_camSafeOut.x, Math.max(playerState.y + 0.9, _camSafeOut.y), _camSafeOut.z);
           camera.position.lerp(_camPos, Math.min(1, dt * 12));
           _camTarget.set(
             playerState.x - Math.sin(playerState.yaw) * 2.0,
@@ -1865,6 +2453,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           camera.lookAt(_camTarget);
         }
       }
+      if (tInput?.jumpQueued) tInput.jumpQueued = false;
 
       // Keep Sky Dome & Directional shadow frustum centered on player
       skyDome.position.set(playerState.x, 0, playerState.z);
@@ -1962,9 +2551,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       for (let i = 0; i < lampHalos.length; i++) {
         lampHalos[i].opacity = 0.25 + nightFactor * 0.55;
       }
-      for (let i = 0; i < neonMeshes.length; i++) {
-        const mat = neonMeshes[i].material as THREE.MeshStandardMaterial;
-        mat.emissiveIntensity = 0.55 + nightFactor * 1.05;
+      for (let i = 0; i < neonMaterials.length; i++) {
+        neonMaterials[i].emissiveIntensity = 0.42 + nightFactor * 1.08;
+      }
+
+      // Lightweight distance LOD for architectural micro-details (shutters, flower boxes, mailboxes, downspouts)
+      if (!activeHouseDef) {
+        archLodTimer += dt;
+        if (archLodTimer >= 0.4) {
+          archLodTimer = 0;
+          const px = playerState.x;
+          const pz = playerState.z;
+          const lodDistSq = 125 * 125;
+          for (let i = 0; i < archDetailGroups.length; i++) {
+            const entry = archDetailGroups[i];
+            const dx = px - entry.x;
+            const dz = pz - entry.z;
+            entry.group.visible = dx * dx + dz * dz < lodDistSq;
+          }
+        }
       }
 
       // Update Property Ring Colors (green if owned, amber if available)
@@ -1991,7 +2596,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         sunLight.intensity = 0.65;
         hemiLight.intensity = 0.95;
       } else {
-        (scene.fog as THREE.FogExp2).density = 0.0029;
+        (scene.fog as THREE.FogExp2).density = 0.0021;
       }
 
       // Update Active Order Drop Beacon
@@ -2097,6 +2702,115 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         } else {
           animateCharacterLimbs(npc.rig, 0, npc.walkPhase);
         }
+      }
+
+      // Update Living-World Ambient Traffic Cars
+      for (let i = 0; i < ambientCars.length; i++) {
+        const car = ambientCars[i];
+        const wp = car.waypoints[car.wpIdx];
+        const dx = wp.x - car.x;
+        const dz = wp.z - car.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 2.2) {
+          car.wpIdx = (car.wpIdx + 1) % car.waypoints.length;
+        }
+        const playerDist = Math.hypot(playerState.x - car.x, playerState.z - car.z);
+        const moveScale = playerDist < 5.5 ? 0.0 : playerDist < 9.5 ? 0.45 : 1.0;
+        if (dist > 0.3 && moveScale > 0) {
+          const step = car.speed * moveScale * dt;
+          car.x += (dx / dist) * step;
+          car.z += (dz / dist) * step;
+          car.yaw = Math.atan2(dx, dz);
+          for (let w = 0; w < car.rig.wheels.length; w++) {
+            car.rig.wheels[w].rotation.x += dt * 10 * moveScale;
+          }
+        }
+        car.rig.group.position.set(car.x, 0, car.z);
+        car.rig.group.rotation.y = car.yaw;
+      }
+
+      // Gently rotate the 8 Apex Autohaus showroom display cars on pedestals
+      for (let i = 0; i < dealershipBuild.showroomCars.length; i++) {
+        const sc = dealershipBuild.showroomCars[i];
+        sc.pivot.rotation.y = sc.baseYaw + elapsed * 0.32;
+      }
+      const beaconPulse = 0.5 + 0.35 * Math.sin(elapsed * 3.0);
+      (dealershipBuild.doorBeacon.material as THREE.MeshBasicMaterial).opacity = beaconPulse;
+      (dealershipBuild.counterBeacon.material as THREE.MeshBasicMaterial).opacity = beaconPulse;
+      dealershipBuild.salespersonRig.group.position.y = 0.18 + Math.sin(elapsed * 2.1) * 0.02;
+
+      // Update Living-World Strolling Pedestrians
+      for (let i = 0; i < ambientPeds.length; i++) {
+        const ped = ambientPeds[i];
+        const target = ped.toP2 ? ped.p2 : ped.p1;
+        const dx = target.x - ped.x;
+        const dz = target.z - ped.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist < 1.2) {
+          ped.toP2 = !ped.toP2;
+        } else {
+          ped.x += (dx / dist) * ped.speed * dt;
+          ped.z += (dz / dist) * ped.speed * dt;
+          ped.rig.group.position.set(ped.x, 0, ped.z);
+          ped.rig.group.rotation.y = Math.atan2(dx, dz);
+          ped.walkPhase += dt * 6.5;
+          animateCharacterLimbs(ped.rig, 0.72, ped.walkPhase);
+        }
+      }
+
+      // Update Floating Comic Clouds
+      for (let i = 0; i < floatingClouds.length; i++) {
+        const cl = floatingClouds[i];
+        cl.group.position.x += cl.speed * dt;
+        if (cl.group.position.x > 360) cl.group.position.x = -360;
+        cl.group.position.y = cl.baseY + Math.sin(elapsed * 0.35 + cl.phase) * 1.4;
+      }
+
+      // Update Soaring Seagulls
+      for (let i = 0; i < seagulls.length; i++) {
+        const sg = seagulls[i];
+        sg.angle += sg.speed * dt;
+        const sx = sg.cx + Math.cos(sg.angle) * sg.r;
+        const sz = sg.cz + Math.sin(sg.angle) * sg.r;
+        sg.rig.group.position.set(sx, sg.y + Math.sin(elapsed * 1.4 + i) * 1.2, sz);
+        sg.rig.group.rotation.y = -sg.angle;
+        const flap = Math.sin(elapsed * sg.flapSpeed + i) * 0.55;
+        sg.rig.leftWing.rotation.z = flap;
+        sg.rig.rightWing.rotation.z = -flap;
+      }
+
+      // Update Animated Harbor Boats
+      for (let i = 0; i < harborBoats.length; i++) {
+        const hb = harborBoats[i];
+        hb.pos += hb.dir * hb.speed * dt;
+        if (hb.pos > hb.maxCoord) {
+          hb.pos = hb.maxCoord;
+          hb.dir = -1;
+        } else if (hb.pos < hb.minCoord) {
+          hb.pos = hb.minCoord;
+          hb.dir = 1;
+        }
+        const bobY = -0.35 + Math.sin(elapsed * 1.8 + hb.phase) * 0.22;
+        if (hb.axis === 'x') {
+          hb.group.position.set(hb.pos, bobY, hb.fixedCoord);
+          hb.group.rotation.y = hb.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+        } else {
+          hb.group.position.set(hb.fixedCoord, bobY, hb.pos);
+          hb.group.rotation.y = hb.dir > 0 ? 0 : Math.PI;
+        }
+        hb.group.rotation.z = Math.sin(elapsed * 1.3 + hb.phase) * 0.04;
+      }
+
+      // Update Animated Roundabout Fountain Jets
+      for (let i = 0; i < fountainJets.length; i++) {
+        const fj = fountainJets[i];
+        fj.group.rotation.y += dt * 0.9;
+        for (let j = 0; j < fj.jets.length; j++) {
+          const pulse = 0.8 + Math.sin(elapsed * 5.2 + j * 1.1) * 0.25;
+          fj.jets[j].scale.set(1, pulse, 1);
+        }
+        const ringPulse = 0.85 + ((elapsed * 0.9 + i * 0.5) % 1) * 0.9;
+        fj.ring.scale.set(ringPulse, ringPulse, 1);
       }
 
       // Update Police Patrol, Vision Cones, Suspicion & Pursuit AI
@@ -2385,18 +3099,18 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             if (d < bestDist) {
               bestDist = d;
               if (def.isPot) {
-                const ready =
-                  it.plant &&
-                  Date.now() - it.plant.plantedAt >= it.plant.growDurationSec * 1000;
+                const status = it.plant ? computePlantGrowthStatus(it.plant, Date.now()) : null;
                 best = {
                   kind: 'house_pot',
                   id: it.instanceId,
-                  label: def.name,
-                  sublabel: it.plant
-                    ? ready
-                      ? 'Erntebereit! [E] Ernten'
-                      : 'Wächst gerade · Status prüfen'
-                    : 'Samen einpflanzen [E]',
+                  label: status?.seedCfg?.plantName ?? def.name,
+                  sublabel: status
+                    ? status.ready
+                      ? 'Ausgewachsen – Ernte bereit [E]'
+                      : `${status.pct}% · ${status.stageLabel} · ${status.remainingText}`
+                    : it.soilItemId
+                      ? 'Samen einpflanzen [E]'
+                      : 'Erde einfüllen [E]',
                   x: it.x,
                   z: it.z,
                   distance: d,
@@ -2525,6 +3239,31 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           }
         }
 
+        // Apex Autohaus (interaction at both front entrance beacon & NPC salesperson counter)
+        {
+          const dDoor = Math.hypot(
+            playerState.x - DEALERSHIP_CONFIG.doorPos.x,
+            playerState.z - DEALERSHIP_CONFIG.doorPos.z
+          );
+          const dSeller = Math.hypot(
+            playerState.x - DEALERSHIP_CONFIG.salespersonPos.x,
+            playerState.z - (DEALERSHIP_CONFIG.salespersonPos.z + 2.4)
+          );
+          const dDealership = Math.min(dDoor, dSeller);
+          if (dDealership < bestDist + 0.8) {
+            bestDist = dDealership;
+            best = {
+              kind: 'dealership',
+              id: DEALERSHIP_CONFIG.id,
+              label: DEALERSHIP_CONFIG.name,
+              sublabel: `Autohaus öffnen · Verkäufer: ${DEALERSHIP_CONFIG.salespersonName} [E]`,
+              x: DEALERSHIP_CONFIG.salespersonPos.x,
+              z: DEALERSHIP_CONFIG.salespersonPos.z,
+              distance: dDealership,
+            };
+          }
+        }
+
         for (const atm of ATM_POINTS) {
           const d = Math.hypot(playerState.x - atm.x, playerState.z - atm.z);
           if (d < bestDist) {
@@ -2633,13 +3372,43 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       for (const veh of sharedVehicles) {
         activeVehIds.add(veh.id);
         let entry = vehicleRigMap.get(veh.id);
-        if (!entry) {
-          const rig = createDriveableVehicleRig(veh.model, veh.color, veh.name, textures.contactShadow);
+        const viewerId = currentUserId || 'local';
+        const hasAccess = isVehicleAccessAllowed(veh, viewerId, Date.now());
+        if (!entry || entry.model !== veh.model) {
+          if (entry) cityWorldGroup.remove(entry.rig.group);
+          const rig = createDetailedVehicleRig(
+            veh.model,
+            veh.color,
+            `${veh.name} (${veh.plate || veh.ownerName})`,
+            textures.contactShadow,
+            {
+              showNameplate: true,
+              accentColor: hasAccess ? '#22c55e' : '#ef4444',
+              plateText: veh.plate,
+            }
+          );
+          rig.spawnScale = 0.08;
+          rig.group.scale.setScalar(0.08);
           rig.group.position.set(veh.x, 0, veh.z);
           rig.group.rotation.y = veh.yaw;
           cityWorldGroup.add(rig.group);
-          entry = { rig, x: veh.x, z: veh.z, yaw: veh.yaw };
+          entry = { rig, x: veh.x, z: veh.z, yaw: veh.yaw, color: veh.color, model: veh.model };
           vehicleRigMap.set(veh.id, entry);
+        }
+
+        // Smooth pop-in spawn animation
+        if (entry.rig.spawnScale < 1) {
+          entry.rig.spawnScale = Math.min(1, entry.rig.spawnScale + dt * 4.5);
+          const ease = 1 - Math.pow(1 - entry.rig.spawnScale, 3);
+          entry.rig.group.scale.setScalar(ease);
+        }
+
+        // Instant repaint synchronization
+        if (entry.color !== veh.color) {
+          entry.color = veh.color;
+          for (const mat of entry.rig.paintMaterials) {
+            mat.color.set(veh.color);
+          }
         }
 
         if (activeVeh && activeVeh.id === veh.id) {
@@ -2766,6 +3535,12 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
             z: a.z,
             type: 'atm' as const,
           })),
+          {
+            x: DEALERSHIP_CONFIG.center.x,
+            z: DEALERSHIP_CONFIG.doorPos.z,
+            type: 'dealership' as const,
+            label: DEALERSHIP_CONFIG.name,
+          },
         ];
 
         const policeState: RuntimeHudSnapshot['policeState'] = anyPoliceChasing
@@ -2776,6 +3551,67 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
 
         const worldPlayerX = activeHouseDef ? activeHouseDef.doorPos.x : playerState.x;
         const worldPlayerZ = activeHouseDef ? activeHouseDef.doorPos.z : playerState.z;
+
+        // Project overhead proximity growth overlay above nearest pot inside house
+        let nearbyPotOverlay: NearbyPotOverlay | null = null;
+        if (activeHouseDef && !activeHouseSession?.isPreviewOnly) {
+          const items = activeHouseFurnitureRef?.current ?? [];
+          let closestPot: PlacedFurnitureItem | null = null;
+          let closestPotDist = 4.2;
+          for (const it of items) {
+            if (it.floor !== currentHouseFloor) continue;
+            const def = FURNITURE_CATALOG[it.itemId];
+            if (!def?.isPot) continue;
+            const d = Math.hypot(playerState.x - it.x, playerState.z - it.z);
+            if (d < closestPotDist) {
+              closestPotDist = d;
+              closestPot = it;
+            }
+          }
+          if (closestPot) {
+            const pDef = FURNITURE_CATALOG[closestPot.itemId];
+            const anchorY = closestPot.y + (closestPot.plant ? 1.55 : 0.95);
+            _potProjVec.set(closestPot.x, anchorY, closestPot.z);
+            _potProjVec.project(camera);
+            if (_potProjVec.z >= -1 && _potProjVec.z <= 1) {
+              const rectW = renderer.domElement.clientWidth || window.innerWidth;
+              const rectH = renderer.domElement.clientHeight || window.innerHeight;
+              const sx = ((_potProjVec.x + 1) * 0.5) * rectW;
+              const sy = ((-_potProjVec.y + 1) * 0.5) * rectH;
+              if (sx >= 24 && sx <= rectW - 24 && sy >= 24 && sy <= rectH - 24) {
+                const st = closestPot.plant
+                  ? computePlantGrowthStatus(closestPot.plant, Date.now())
+                  : null;
+                const isHouseOwner = Boolean(
+                  !activeHouseSession?.isPreviewOnly &&
+                    (activeHouseSession?.ownerUserId === 'solo' ||
+                      (Boolean(currentUserId) && activeHouseSession?.ownerUserId === currentUserId))
+                );
+                nearbyPotOverlay = {
+                  instanceId: closestPot.instanceId,
+                  potName: pDef?.name ?? 'Blumentopf',
+                  screenX: Math.round(sx),
+                  screenY: Math.round(sy),
+                  hasSoil: Boolean(closestPot.soilItemId),
+                  soilName: closestPot.soilItemId
+                    ? ITEMS[closestPot.soilItemId]?.name ?? 'Erde'
+                    : undefined,
+                  hasPlant: Boolean(closestPot.plant),
+                  plantName: st?.seedCfg?.plantName,
+                  fruitName: st?.seedCfg?.fruitName,
+                  yieldQty: closestPot.plant?.yieldQty ?? 0,
+                  pct: st?.pct ?? 0,
+                  stageLabel: st?.stageLabel ?? '',
+                  remainingSec: st?.remainingSec ?? 0,
+                  remainingText: st?.remainingText ?? '',
+                  ready: st?.ready ?? false,
+                  isOwner: isHouseOwner,
+                  growDurationSec: st?.growDurationSec ?? 0,
+                };
+              }
+            }
+          }
+        }
 
         callbacksRef.current.onHudUpdate({
           playerX: worldPlayerX,
@@ -2794,6 +3630,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
           fps: measuredFps,
           houseFloor: activeHouseDef ? currentHouseFloor : undefined,
           houseRoom: activeHouseDef ? currentHouseRoom : undefined,
+          nearbyPotOverlay,
         });
       }
 
@@ -2833,5 +3670,5 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     };
   }, [gameStateRef, teleportTargetRef]);
 
-  return <div ref={mountRef} className="w-full h-full cursor-crosshair" />;
+  return <div ref={mountRef} className="h-full w-full touch-none select-none cursor-crosshair" />;
 };

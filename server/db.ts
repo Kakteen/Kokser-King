@@ -11,6 +11,13 @@ import {
   createInitialTerritoryControl,
 } from '../src/game/gameData.ts';
 import { HOUSE_BY_ID, createInitialPlayerHouses } from '../src/game/housesData.ts';
+import {
+  VEHICLE_CATALOG_BY_ID,
+  normalizeCatalogModel,
+  resolveVehicleStats,
+  type OwnedVehicleRecord,
+  type VehicleKeyPermission,
+} from '../src/game/vehiclesData.ts';
 import type {
   DistrictId,
   DistrictQuestProgress,
@@ -169,6 +176,41 @@ db.exec(`
     state_json TEXT NOT NULL,
     created_at INTEGER NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS world_owned_vehicles (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    catalog_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    model TEXT NOT NULL,
+    color TEXT NOT NULL,
+    condition REAL NOT NULL DEFAULT 100,
+    plate TEXT NOT NULL,
+    key_code TEXT NOT NULL,
+    is_spawned INTEGER NOT NULL DEFAULT 1,
+    pos_x REAL NOT NULL,
+    pos_z REAL NOT NULL,
+    yaw REAL NOT NULL DEFAULT 0,
+    purchased_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_world_owned_vehicles_world ON world_owned_vehicles(world_id);
+  CREATE INDEX IF NOT EXISTS idx_world_owned_vehicles_owner ON world_owned_vehicles(world_id, owner_user_id);
+
+  CREATE TABLE IF NOT EXISTS world_vehicle_permissions (
+    id TEXT PRIMARY KEY,
+    world_id TEXT NOT NULL REFERENCES worlds(id) ON DELETE CASCADE,
+    vehicle_id TEXT NOT NULL REFERENCES world_owned_vehicles(id) ON DELETE CASCADE,
+    owner_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    grantee_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    can_drive INTEGER NOT NULL DEFAULT 1,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    UNIQUE(vehicle_id, grantee_user_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_world_veh_perms_vehicle ON world_vehicle_permissions(vehicle_id);
 `);
 
 try {
@@ -453,107 +495,8 @@ export function listFriendRequestsForUser(userId: string): {
 // ==========================================
 
 export function createInitialVehicles(): WorldVehicleState[] {
-  return [
-    {
-      id: 'veh_dt_sedan',
-      name: 'Downtown Limousine',
-      model: 'sedan',
-      color: '#1f2937',
-      x: -22,
-      z: -44,
-      yaw: Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_dt_van',
-      name: 'Syndikat Lieferwagen',
-      model: 'van',
-      color: '#065f46',
-      x: -48.2,
-      z: -134,
-      yaw: 0,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_vor_coupe',
-      name: 'Vorstadt Roadster',
-      model: 'coupe',
-      color: '#15803d',
-      x: -166,
-      z: -44,
-      yaw: Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_wes_sedan',
-      name: 'Westside Lowrider',
-      model: 'sedan',
-      color: '#b45309',
-      x: -166,
-      z: 44,
-      yaw: -Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_haf_van',
-      name: 'Hafen-Frachter',
-      model: 'van',
-      color: '#0369a1',
-      x: -70,
-      z: 48,
-      yaw: Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_ges_coupe',
-      name: 'Finanz-Sportcoupé',
-      model: 'coupe',
-      color: '#0e7490',
-      x: 70,
-      z: -44,
-      yaw: Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_ind_van',
-      name: 'Chemie-Transporter',
-      model: 'van',
-      color: '#c2410c',
-      x: 70,
-      z: 48,
-      yaw: -Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_benzie_suv',
-      name: 'Benzie Panzer-SUV',
-      model: 'cartel_suv',
-      color: '#450a0a',
-      x: 214,
-      z: 106,
-      yaw: -Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-    {
-      id: 'veh_lux_coupe',
-      name: 'Platin Sportcoupé',
-      model: 'coupe',
-      color: '#581c87',
-      x: 214,
-      z: -102,
-      yaw: Math.PI / 2,
-      driverUserId: null,
-      driverName: null,
-    },
-  ];
+  // All driveable vehicles must be purchased through the dealership and owned by a player.
+  return [];
 }
 
 export function buildInitialSharedWorldState(
@@ -1049,11 +992,8 @@ export function loadSharedWorldState(worldId: string): SharedWorldState {
   const parsed = JSON.parse(String(row.shared_state_json)) as SharedWorldState;
   const defaults = createInitialGameState();
   parsed.npcLoyalty = { ...defaults.npcLoyalty, ...(parsed.npcLoyalty ?? {}) };
-  if (!parsed.vehicles || parsed.vehicles.length === 0) {
-    parsed.vehicles = createInitialVehicles();
-  }
-  // Reset lingering drivers on cold load
-  parsed.vehicles = parsed.vehicles.map((v) => ({ ...v, driverUserId: null, driverName: null }));
+  // Always hydrate driveable vehicles strictly from authoritative world_owned_vehicles table.
+  parsed.vehicles = buildSpawnedWorldVehicles(worldId);
   parsed.worldHouses = loadWorldHouses(worldId);
   return parsed;
 }
@@ -1140,6 +1080,7 @@ export function loadOrCreatePlayerWorldState(worldId: string, user: UserAccount)
       houses: mergePlayerHouses(parsedHouses),
       houseSession: null,
       vehicleId: null,
+      ownedVehicles: listWorldOwnedVehicles(worldId, user.id),
     };
   }
 
@@ -1162,10 +1103,7 @@ export function loadOrCreatePlayerWorldState(worldId: string, user: UserAccount)
     heat: 0,
     wantedStars: 0,
     stamina: 100,
-    backpack: {
-      gruenes_kraut: 2,
-      samen_gruen: 1,
-    },
+    backpack: {},
     upgrades: {},
     districtQuests: createInitialDistrictQuests(cityProgress),
     houses: createInitialPlayerHouses(),
@@ -1374,16 +1312,16 @@ export function saveSoloSaveSlot(
        VALUES (?, ?, ?, ?)`
     ).run(backupId, id, existing.state_json, now);
 
-    // Prune older backups beyond 5 per slot
-    db.exec(`
-      DELETE FROM solo_save_backups
-      WHERE id IN (
-        SELECT id FROM solo_save_backups
-        WHERE slot_id = '${id}'
-        ORDER BY created_at DESC
-        LIMIT -1 OFFSET 5
-      )
-    `);
+    // Prune older backups beyond 5 per slot (strictly parameterized)
+    db.prepare(
+      `DELETE FROM solo_save_backups
+       WHERE id IN (
+         SELECT id FROM solo_save_backups
+         WHERE slot_id = ?
+         ORDER BY created_at DESC
+         LIMIT -1 OFFSET 5
+       )`
+    ).run(id);
   }
 
   db.prepare(
@@ -1428,6 +1366,308 @@ export function deleteSoloSaveSlot(slotIndex: number, userId = 'local'): boolean
     .prepare('DELETE FROM solo_save_slots WHERE user_id = ? AND slot_index = ?')
     .run(userId, safeSlot);
   return res.changes > 0;
+}
+
+// ==========================================
+// SERVER-AUTHORITATIVE VEHICLE OWNERSHIP DB
+// ==========================================
+
+export function pruneExpiredVehiclePermissions(worldId: string, now = Date.now()): {
+  vehicleId: string;
+  granteeUserId: string;
+}[] {
+  const expired = db
+    .prepare(
+      `SELECT vehicle_id, grantee_user_id
+       FROM world_vehicle_permissions
+       WHERE world_id = ? AND expires_at IS NOT NULL AND expires_at <= ?`
+    )
+    .all(worldId, now) as { vehicle_id: string; grantee_user_id: string }[];
+
+  if (expired.length > 0) {
+    db.prepare(
+      `DELETE FROM world_vehicle_permissions
+       WHERE world_id = ? AND expires_at IS NOT NULL AND expires_at <= ?`
+    ).run(worldId, now);
+  }
+  return expired.map((r) => ({
+    vehicleId: String(r.vehicle_id),
+    granteeUserId: String(r.grantee_user_id),
+  }));
+}
+
+function listVehiclePermissionsByVehicle(worldId: string, now = Date.now()): Map<string, VehicleKeyPermission[]> {
+  pruneExpiredVehiclePermissions(worldId, now);
+  const rows = db
+    .prepare(
+      `SELECT p.id, p.vehicle_id, p.grantee_user_id, p.can_drive, p.expires_at, p.created_at,
+              u.display_name, u.username
+       FROM world_vehicle_permissions p
+       JOIN users u ON u.id = p.grantee_user_id
+       WHERE p.world_id = ?
+       ORDER BY p.created_at DESC`
+    )
+    .all(worldId) as Record<string, unknown>[];
+
+  const map = new Map<string, VehicleKeyPermission[]>();
+  for (const r of rows) {
+    const vid = String(r.vehicle_id);
+    const list = map.get(vid) ?? [];
+    list.push({
+      id: String(r.id),
+      vehicleId: vid,
+      granteeUserId: String(r.grantee_user_id),
+      granteeName: String(r.display_name || r.username || 'Spieler'),
+      canDrive: Number(r.can_drive) === 1,
+      expiresAt: r.expires_at === null || r.expires_at === undefined ? null : Number(r.expires_at),
+      createdAt: Number(r.created_at),
+    });
+    map.set(vid, list);
+  }
+  return map;
+}
+
+export function listWorldOwnedVehicles(worldId: string, ownerUserId?: string): OwnedVehicleRecord[] {
+  const permsByVeh = listVehiclePermissionsByVehicle(worldId);
+  const rows = ownerUserId
+    ? (db
+        .prepare(
+          `SELECT v.*, u.display_name AS owner_display_name, u.username AS owner_username
+           FROM world_owned_vehicles v
+           JOIN users u ON u.id = v.owner_user_id
+           WHERE v.world_id = ? AND v.owner_user_id = ?
+           ORDER BY v.purchased_at DESC`
+        )
+        .all(worldId, ownerUserId) as Record<string, unknown>[])
+    : (db
+        .prepare(
+          `SELECT v.*, u.display_name AS owner_display_name, u.username AS owner_username
+           FROM world_owned_vehicles v
+           JOIN users u ON u.id = v.owner_user_id
+           WHERE v.world_id = ?
+           ORDER BY v.purchased_at DESC`
+        )
+        .all(worldId) as Record<string, unknown>[]);
+
+  return rows.map((r) => {
+    const id = String(r.id);
+    return {
+      id,
+      catalogId: String(r.catalog_id),
+      name: String(r.name),
+      model: normalizeCatalogModel(String(r.model)),
+      ownerUserId: String(r.owner_user_id),
+      ownerName: String(r.owner_display_name || r.owner_username || 'Besitzer'),
+      color: String(r.color),
+      condition: Number(r.condition),
+      plate: String(r.plate),
+      keyCode: String(r.key_code),
+      isSpawned: Number(r.is_spawned) === 1,
+      posX: Number(r.pos_x),
+      posZ: Number(r.pos_z),
+      yaw: Number(r.yaw),
+      purchasedAt: Number(r.purchased_at),
+      permissions: permsByVeh.get(id) ?? [],
+    };
+  });
+}
+
+export function getOwnedVehicleById(worldId: string, vehicleId: string): OwnedVehicleRecord | null {
+  const row = db
+    .prepare(
+      `SELECT v.*, u.display_name AS owner_display_name, u.username AS owner_username
+       FROM world_owned_vehicles v
+       JOIN users u ON u.id = v.owner_user_id
+       WHERE v.world_id = ? AND v.id = ?`
+    )
+    .get(worldId, vehicleId) as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const permsByVeh = listVehiclePermissionsByVehicle(worldId);
+  const id = String(row.id);
+  return {
+    id,
+    catalogId: String(row.catalog_id),
+    name: String(row.name),
+    model: normalizeCatalogModel(String(row.model)),
+    ownerUserId: String(row.owner_user_id),
+    ownerName: String(row.owner_display_name || row.owner_username || 'Besitzer'),
+    color: String(row.color),
+    condition: Number(row.condition),
+    plate: String(row.plate),
+    keyCode: String(row.key_code),
+    isSpawned: Number(row.is_spawned) === 1,
+    posX: Number(row.pos_x),
+    posZ: Number(row.pos_z),
+    yaw: Number(row.yaw),
+    purchasedAt: Number(row.purchased_at),
+    permissions: permsByVeh.get(id) ?? [],
+  };
+}
+
+export function createOwnedVehicle(
+  worldId: string,
+  rec: Omit<OwnedVehicleRecord, 'permissions'>
+): OwnedVehicleRecord {
+  db.prepare(
+    `INSERT INTO world_owned_vehicles (
+      id, world_id, owner_user_id, catalog_id, name, model, color, condition,
+      plate, key_code, is_spawned, pos_x, pos_z, yaw, purchased_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    rec.id,
+    worldId,
+    rec.ownerUserId,
+    rec.catalogId,
+    rec.name,
+    rec.model,
+    rec.color,
+    rec.condition,
+    rec.plate,
+    rec.keyCode,
+    rec.isSpawned ? 1 : 0,
+    rec.posX,
+    rec.posZ,
+    rec.yaw,
+    rec.purchasedAt
+  );
+  return { ...rec, permissions: [] };
+}
+
+export function updateOwnedVehicle(
+  worldId: string,
+  vehicleId: string,
+  patch: {
+    color?: string;
+    condition?: number;
+    isSpawned?: boolean;
+    posX?: number;
+    posZ?: number;
+    yaw?: number;
+  }
+): void {
+  const fields: string[] = [];
+  const params: (string | number)[] = [];
+  if (patch.color !== undefined) {
+    fields.push('color = ?');
+    params.push(patch.color);
+  }
+  if (patch.condition !== undefined) {
+    fields.push('condition = ?');
+    params.push(Math.max(0, Math.min(100, patch.condition)));
+  }
+  if (patch.isSpawned !== undefined) {
+    fields.push('is_spawned = ?');
+    params.push(patch.isSpawned ? 1 : 0);
+  }
+  if (patch.posX !== undefined) {
+    fields.push('pos_x = ?');
+    params.push(patch.posX);
+  }
+  if (patch.posZ !== undefined) {
+    fields.push('pos_z = ?');
+    params.push(patch.posZ);
+  }
+  if (patch.yaw !== undefined) {
+    fields.push('yaw = ?');
+    params.push(patch.yaw);
+  }
+  if (fields.length === 0) return;
+  params.push(worldId, vehicleId);
+  db.prepare(`UPDATE world_owned_vehicles SET ${fields.join(', ')} WHERE world_id = ? AND id = ?`).run(
+    ...params
+  );
+}
+
+export function deleteOwnedVehicle(worldId: string, vehicleId: string): boolean {
+  const res = db
+    .prepare('DELETE FROM world_owned_vehicles WHERE world_id = ? AND id = ?')
+    .run(worldId, vehicleId);
+  return res.changes > 0;
+}
+
+export function grantVehiclePermission(
+  worldId: string,
+  vehicleId: string,
+  ownerUserId: string,
+  granteeUserId: string,
+  durationMs: number | null
+): VehicleKeyPermission {
+  const now = Date.now();
+  const expiresAt = durationMs === null ? null : now + Math.max(1000, durationMs);
+  const id = `vperm_${crypto.randomUUID()}`;
+  db.prepare(
+    `INSERT INTO world_vehicle_permissions (
+      id, world_id, vehicle_id, owner_user_id, grantee_user_id, can_drive, expires_at, created_at
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+    ON CONFLICT(vehicle_id, grantee_user_id) DO UPDATE SET
+      can_drive = 1,
+      expires_at = excluded.expires_at,
+      created_at = excluded.created_at`
+  ).run(id, worldId, vehicleId, ownerUserId, granteeUserId, expiresAt, now);
+
+  const u = getUserById(granteeUserId);
+  return {
+    id,
+    vehicleId,
+    granteeUserId,
+    granteeName: u?.displayName ?? u?.username ?? 'Spieler',
+    canDrive: true,
+    expiresAt,
+    createdAt: now,
+  };
+}
+
+export function revokeVehiclePermission(
+  worldId: string,
+  vehicleId: string,
+  granteeUserId: string
+): boolean {
+  const res = db
+    .prepare(
+      `DELETE FROM world_vehicle_permissions
+       WHERE world_id = ? AND vehicle_id = ? AND grantee_user_id = ?`
+    )
+    .run(worldId, vehicleId, granteeUserId);
+  return res.changes > 0;
+}
+
+export function buildSpawnedWorldVehicles(
+  worldId: string,
+  liveDrivers?: Map<string, { driverUserId: string | null; driverName: string | null; x?: number; z?: number; yaw?: number }>
+): WorldVehicleState[] {
+  const all = listWorldOwnedVehicles(worldId);
+  return all
+    .filter((v) => v.isSpawned)
+    .map((v) => {
+      const cat = VEHICLE_CATALOG_BY_ID[v.catalogId];
+      const stats = cat
+        ? { topSpeed: cat.topSpeed, acceleration: cat.acceleration, handling: cat.handling }
+        : resolveVehicleStats(v.model);
+      const live = liveDrivers?.get(v.id);
+      return {
+        id: v.id,
+        catalogId: v.catalogId,
+        name: v.name,
+        model: v.model,
+        color: v.color,
+        x: live?.x ?? v.posX,
+        z: live?.z ?? v.posZ,
+        yaw: live?.yaw ?? v.yaw,
+        driverUserId: live?.driverUserId ?? null,
+        driverName: live?.driverName ?? null,
+        ownerUserId: v.ownerUserId,
+        ownerName: v.ownerName,
+        condition: v.condition,
+        plate: v.plate,
+        keyCode: v.keyCode,
+        isSpawned: true,
+        topSpeed: stats.topSpeed,
+        acceleration: stats.acceleration,
+        handling: stats.handling,
+        permissions: v.permissions,
+        purchasedAt: v.purchasedAt,
+      };
+    });
 }
 
 // Keep unused import guard clean if needed

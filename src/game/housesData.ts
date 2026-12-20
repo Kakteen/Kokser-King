@@ -437,7 +437,7 @@ export const FURNITURE_CATALOG: Record<string, FurnitureItemDef> = {
     category: 'grow',
     price: 120,
     size: { w: 0.9, d: 0.9, h: 0.85 },
-    description: 'Terrakotta-Pflanztopf für alle Samen-Sorten. Produziert frische Ernte im eigenen Haus.',
+    description: 'Terrakotta-Pflanztopf für alle Samen-Sorten. Benötigt Erde aus dem Gartenshop.',
     color: '#b45309',
     isPot: true,
     potSpeedMultiplier: 1.0,
@@ -449,10 +449,70 @@ export const FURNITURE_CATALOG: Record<string, FurnitureItemDef> = {
     category: 'grow',
     price: 340,
     size: { w: 1.0, d: 1.0, h: 1.1 },
-    description: 'Beleuchtetes Hydro-System mit 60% schnellerem Wachstum und +1 Bonus-Ertrag.',
+    description: 'Beleuchtetes Hydro-System mit +1 Bonus-Frucht pro Ernte (feste Sorten-Wachstumszeit).',
     color: '#06b6d4',
     isPot: true,
-    potSpeedMultiplier: 1.6,
+    potSpeedMultiplier: 1.0,
+    potYieldBonus: 1,
+  },
+  topf_klein: {
+    id: 'topf_klein',
+    name: 'Kleiner Blumentopf',
+    category: 'grow',
+    price: 40,
+    size: { w: 0.72, d: 0.72, h: 0.65 },
+    description: 'Kompakter Keramiktopf für eine Pflanze. Benötigt Erde.',
+    color: '#d97706',
+    isPot: true,
+    potSpeedMultiplier: 1.0,
+    potYieldBonus: 0,
+  },
+  topf_mittel: {
+    id: 'topf_mittel',
+    name: 'Mittlerer Pflanzkübel',
+    category: 'grow',
+    price: 75,
+    size: { w: 0.88, d: 0.88, h: 0.8 },
+    description: 'Robuster Kübel für wachsende Pflanzen. Benötigt Erde.',
+    color: '#b45309',
+    isPot: true,
+    potSpeedMultiplier: 1.0,
+    potYieldBonus: 0,
+  },
+  topf_keramik: {
+    id: 'topf_keramik',
+    name: 'Designer-Keramiktopf',
+    category: 'grow',
+    price: 110,
+    size: { w: 0.9, d: 0.9, h: 0.88 },
+    description: 'Eleganter glasierter Keramiktopf. Benötigt Erde.',
+    color: '#3b82f6',
+    isPot: true,
+    potSpeedMultiplier: 1.0,
+    potYieldBonus: 0,
+  },
+  topf_kunststoff: {
+    id: 'topf_kunststoff',
+    name: 'Kunststoff-Pflanztopf',
+    category: 'grow',
+    price: 60,
+    size: { w: 0.82, d: 0.82, h: 0.72 },
+    description: 'Leichter, bruchsicherer Kunststofftopf. Benötigt Erde.',
+    color: '#475569',
+    isPot: true,
+    potSpeedMultiplier: 1.0,
+    potYieldBonus: 0,
+  },
+  topf_container: {
+    id: 'topf_container',
+    name: 'Großer Pflanzcontainer',
+    category: 'grow',
+    price: 220,
+    size: { w: 1.15, d: 1.15, h: 1.05 },
+    description: 'Großvolumiger Industrie-Pflanzcontainer mit +1 Bonus-Frucht. Benötigt Erde.',
+    color: '#1e293b',
+    isPot: true,
+    potSpeedMultiplier: 1.0,
     potYieldBonus: 1,
   },
   mixer_lab: {
@@ -606,34 +666,342 @@ export const FURNITURE_CATALOG: Record<string, FurnitureItemDef> = {
   f_tv: { id: 'tv_stand', name: 'Smart-TV & Lowboard', category: 'decor', price: 260, size: { w: 2.1, d: 0.6, h: 1.35 }, description: 'Großer Flachbildschirm.', color: '#0f172a' },
   f_lamp: { id: 'lamp_floor', name: 'Stehlampe Warmweiß', category: 'decor', price: 85, size: { w: 0.5, d: 0.5, h: 1.85 }, description: 'Stilvolle Stehlampe.', color: '#fbbf24' },
   f_rug: { id: 'rug_persian', name: 'Design-Teppich', category: 'decor', price: 150, size: { w: 3.2, d: 2.2, h: 0.05 }, description: 'Großer gewebter Teppich.', color: '#991b1b' },
-  pot_hydro_shop: { id: 'pot_hydro', name: 'Hydroponik-Blumentopf „Pro“', category: 'grow', price: 340, size: { w: 1.0, d: 1.0, h: 1.1 }, description: 'Beleuchtetes Hydro-System.', color: '#06b6d4', isPot: true, potSpeedMultiplier: 1.6, potYieldBonus: 1 },
+  pot_hydro_shop: { id: 'pot_hydro', name: 'Hydroponik-Blumentopf „Pro“', category: 'grow', price: 340, size: { w: 1.0, d: 1.0, h: 1.1 }, description: 'Beleuchtetes Hydro-System mit +1 Bonus-Frucht.', color: '#06b6d4', isPot: true, potSpeedMultiplier: 1.0, potYieldBonus: 1 },
+  pot_klassik: { id: 'pot_basic', name: 'Blumentopf „Klassik“', category: 'grow', price: 120, size: { w: 0.9, d: 0.9, h: 0.85 }, description: 'Terrakotta-Pflanztopf.', color: '#b45309', isPot: true, potSpeedMultiplier: 1.0, potYieldBonus: 0 },
 };
 
 export const FURNITURE_LIST: FurnitureItemDef[] = Object.values(FURNITURE_CATALOG).filter(
   (f, idx, arr) => arr.findIndex((x) => x.id === f.id) === idx
 );
 
-export interface SeedGrowDef {
-  seedId: string;
-  yieldItemId: string;
-  baseGrowSec: number;
-  baseYieldQty: number;
+export const SOIL_ITEM_IDS = [
+  'soil_normal',
+  'soil_universal',
+  'soil_premium',
+  'soil_deco',
+  'soil_mix',
+] as const;
+
+export const SOIL_COLORS: Record<string, string> = {
+  soil_normal: '#5c3a21',
+  soil_universal: '#4e331e',
+  soil_premium: '#3b2416',
+  soil_deco: '#4a3219',
+  soil_mix: '#2b180e',
+};
+
+export function isSoilItem(itemId: string): boolean {
+  return (SOIL_ITEM_IDS as readonly string[]).includes(itemId);
 }
 
-export const SEED_GROW_CONFIG: Record<string, SeedGrowDef> = {
-  samen_gruen: { seedId: 'samen_gruen', yieldItemId: 'gruenes_kraut', baseGrowSec: 18, baseYieldQty: 3 },
-  s_og_kush: { seedId: 'samen_gruen', yieldItemId: 'gruenes_kraut', baseGrowSec: 18, baseYieldQty: 3 },
-  samen_sour_diesel: { seedId: 'samen_sour_diesel', yieldItemId: 'gruenes_kraut', baseGrowSec: 22, baseYieldQty: 4 },
-  s_sour_diesel: { seedId: 'samen_sour_diesel', yieldItemId: 'gruenes_kraut', baseGrowSec: 22, baseYieldQty: 4 },
-  samen_purple_haze: { seedId: 'samen_purple_haze', yieldItemId: 'gold_harz', baseGrowSec: 26, baseYieldQty: 3 },
-  s_purple_haze: { seedId: 'samen_purple_haze', yieldItemId: 'gold_harz', baseGrowSec: 26, baseYieldQty: 3 },
-  samen_white_widow: { seedId: 'samen_white_widow', yieldItemId: 'gold_harz', baseGrowSec: 30, baseYieldQty: 4 },
-  s_white_widow: { seedId: 'samen_white_widow', yieldItemId: 'gold_harz', baseGrowSec: 30, baseYieldQty: 4 },
-  samen_blue_dream: { seedId: 'samen_blue_dream', yieldItemId: 'neon_pulver', baseGrowSec: 34, baseYieldQty: 3 },
-  s_blue_dream: { seedId: 'samen_blue_dream', yieldItemId: 'neon_pulver', baseGrowSec: 34, baseYieldQty: 3 },
-  samen_gorilla_glue: { seedId: 'samen_gorilla_glue', yieldItemId: 'synthetik_kristall', baseGrowSec: 40, baseYieldQty: 3 },
-  s_gorilla_glue: { seedId: 'samen_gorilla_glue', yieldItemId: 'synthetik_kristall', baseGrowSec: 40, baseYieldQty: 3 },
+export function getSoilColor(soilItemId?: string): string {
+  return (soilItemId && SOIL_COLORS[soilItemId]) || '#4e331e';
+}
+
+export type SeedRarity =
+  | 'Gewöhnlich'
+  | 'Ungewöhnlich'
+  | 'Selten'
+  | 'Sehr selten'
+  | 'Episch'
+  | 'Legendär';
+
+export interface SeedGrowDef {
+  seedId: string;
+  plantName: string;
+  plantSpecies: string;
+  rarity: SeedRarity;
+  seedPrice: number;
+  fruitItemId: string;
+  fruitName: string;
+  fruitUnitPrice: number; // Immer exakt 25% von seedPrice
+  baseGrowSec: 600 | 900; // Normal: exakt 600s (10 Min.), Wertvoll/Selten: exakt 900s (15 Min.)
+  baseYieldQty: number;
+  color: string;
+  leafColor: string;
+  budColor: string;
+}
+
+const OG_KUSH_SEED: SeedGrowDef = {
+  seedId: 'samen_gruen',
+  plantName: 'OG Kush',
+  plantSpecies: 'Indica-Klassiker',
+  rarity: 'Gewöhnlich',
+  seedPrice: 50,
+  fruitItemId: 'frucht_og_kush',
+  fruitName: 'OG Kush Frucht',
+  fruitUnitPrice: 12.5,
+  baseGrowSec: 600,
+  baseYieldQty: 5,
+  color: '#4ade80',
+  leafColor: '#16a34a',
+  budColor: '#84cc16',
 };
+
+const SOUR_DIESEL_SEED: SeedGrowDef = {
+  seedId: 'samen_sour_diesel',
+  plantName: 'Sour Diesel',
+  plantSpecies: 'Sativa-Hybrid',
+  rarity: 'Ungewöhnlich',
+  seedPrice: 125,
+  fruitItemId: 'frucht_sour_diesel',
+  fruitName: 'Sour Diesel Frucht',
+  fruitUnitPrice: 31.25,
+  baseGrowSec: 600,
+  baseYieldQty: 5,
+  color: '#84cc16',
+  leafColor: '#22c55e',
+  budColor: '#facc15',
+};
+
+const PURPLE_HAZE_SEED: SeedGrowDef = {
+  seedId: 'samen_purple_haze',
+  plantName: 'Purple Haze',
+  plantSpecies: 'Seltene Purpur-Zucht',
+  rarity: 'Selten',
+  seedPrice: 250,
+  fruitItemId: 'frucht_purple_haze',
+  fruitName: 'Purple Haze Frucht',
+  fruitUnitPrice: 62.5,
+  baseGrowSec: 900,
+  baseYieldQty: 5,
+  color: '#a855f7',
+  leafColor: '#15803d',
+  budColor: '#c084fc',
+};
+
+const WHITE_WIDOW_SEED: SeedGrowDef = {
+  seedId: 'samen_white_widow',
+  plantName: 'White Widow',
+  plantSpecies: 'Kristall-Harzpflanze',
+  rarity: 'Sehr selten',
+  seedPrice: 375,
+  fruitItemId: 'frucht_white_widow',
+  fruitName: 'White Widow Frucht',
+  fruitUnitPrice: 93.75,
+  baseGrowSec: 900,
+  baseYieldQty: 6,
+  color: '#f43f5e',
+  leafColor: '#0f766e',
+  budColor: '#f8fafc',
+};
+
+const BLUE_DREAM_SEED: SeedGrowDef = {
+  seedId: 'samen_blue_dream',
+  plantName: 'Blue Dream',
+  plantSpecies: 'Epischer Blau-Hybrid',
+  rarity: 'Episch',
+  seedPrice: 500,
+  fruitItemId: 'frucht_blue_dream',
+  fruitName: 'Blue Dream Frucht',
+  fruitUnitPrice: 125,
+  baseGrowSec: 900,
+  baseYieldQty: 6,
+  color: '#3b82f6',
+  leafColor: '#0e7490',
+  budColor: '#60a5fa',
+};
+
+const GORILLA_GLUE_SEED: SeedGrowDef = {
+  seedId: 'samen_gorilla_glue',
+  plantName: 'Gorilla Glue',
+  plantSpecies: 'Legendäre Gold-Genetik',
+  rarity: 'Legendär',
+  seedPrice: 750,
+  fruitItemId: 'frucht_gorilla_glue',
+  fruitName: 'Gorilla Glue Frucht',
+  fruitUnitPrice: 187.5,
+  baseGrowSec: 900,
+  baseYieldQty: 6,
+  color: '#eab308',
+  leafColor: '#166534',
+  budColor: '#fde047',
+};
+
+export const CANONICAL_SEED_LIST: SeedGrowDef[] = [
+  OG_KUSH_SEED,
+  SOUR_DIESEL_SEED,
+  PURPLE_HAZE_SEED,
+  WHITE_WIDOW_SEED,
+  BLUE_DREAM_SEED,
+  GORILLA_GLUE_SEED,
+];
+
+export const SEED_GROW_CONFIG: Record<string, SeedGrowDef> = {
+  samen_gruen: OG_KUSH_SEED,
+  s_og_kush: OG_KUSH_SEED,
+  samen_sour_diesel: SOUR_DIESEL_SEED,
+  s_sour_diesel: SOUR_DIESEL_SEED,
+  samen_purple_haze: PURPLE_HAZE_SEED,
+  s_purple_haze: PURPLE_HAZE_SEED,
+  samen_white_widow: WHITE_WIDOW_SEED,
+  s_white_widow: WHITE_WIDOW_SEED,
+  samen_blue_dream: BLUE_DREAM_SEED,
+  s_blue_dream: BLUE_DREAM_SEED,
+  samen_gorilla_glue: GORILLA_GLUE_SEED,
+  s_gorilla_glue: GORILLA_GLUE_SEED,
+};
+
+export function isIllegalDealerSeed(itemId: string): boolean {
+  return Boolean(SEED_GROW_CONFIG[itemId]);
+}
+
+export function getSeedGrowDurationSec(seedId: string): 600 | 900 {
+  const cfg = SEED_GROW_CONFIG[seedId];
+  return cfg ? cfg.baseGrowSec : 600;
+}
+
+export function formatGrowthRemaining(remainingSec: number): string {
+  if (remainingSec <= 0) return '';
+  const total = Math.ceil(remainingSec);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function computePlantGrowthStatus(
+  plant: { seedId: string; plantedAt: number; growDurationSec?: number; yieldItemId?: string; yieldQty?: number },
+  now = Date.now()
+): {
+  seedCfg: SeedGrowDef | undefined;
+  growDurationSec: number;
+  elapsedSec: number;
+  pct: number;
+  stageIndex: 1 | 2 | 3 | 4;
+  stageLabel: 'Klein' | 'Mittel' | 'Fast ausgewachsen' | 'Vollständig ausgewachsen';
+  remainingSec: number;
+  remainingText: string;
+  ready: boolean;
+} {
+  const seedCfg = SEED_GROW_CONFIG[plant.seedId];
+  // Autoritative Dauer immer aus den festen Sortendaten ableiten (600s oder 900s)
+  const growDurationSec = seedCfg ? seedCfg.baseGrowSec : 600;
+  const elapsedSec = Math.max(0, (now - plant.plantedAt) / 1000);
+  const rawPct = (elapsedSec / growDurationSec) * 100;
+  const ready = elapsedSec >= growDurationSec;
+  const pct = ready ? 100 : Math.min(99, Math.max(0, Math.floor(rawPct)));
+  const remainingSec = ready ? 0 : Math.max(0, Math.ceil(growDurationSec - elapsedSec));
+  const stageIndex: 1 | 2 | 3 | 4 = ready ? 4 : pct <= 33 ? 1 : pct <= 66 ? 2 : 3;
+  const stageLabel: 'Klein' | 'Mittel' | 'Fast ausgewachsen' | 'Vollständig ausgewachsen' =
+    stageIndex === 4
+      ? 'Vollständig ausgewachsen'
+      : stageIndex === 3
+        ? 'Fast ausgewachsen'
+        : stageIndex === 2
+          ? 'Mittel'
+          : 'Klein';
+
+  return {
+    seedCfg,
+    growDurationSec,
+    elapsedSec,
+    pct,
+    stageIndex,
+    stageLabel,
+    remainingSec,
+    remainingText: ready ? '' : formatGrowthRemaining(remainingSec),
+    ready,
+  };
+}
+
+export function getHouseWallColliders(
+  house: HouseDef,
+  floor: number
+): Array<{ minX: number; maxX: number; minZ: number; maxZ: number; floor: number }> {
+  const colliders: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; floor: number }> = [];
+  const { minX, maxX } = house.interiorBounds;
+  const roomsOnFloor = house.rooms.filter((r) => r.floor === floor);
+  for (let i = 1; i < roomsOnFloor.length; i++) {
+    const rm = roomsOnFloor[i];
+    if (rm.minX > minX + 0.5 && rm.minX < maxX - 0.5) {
+      const rd = rm.maxZ - rm.minZ;
+      const segLen = Math.max(0.4, (rd - 2.8) / 2);
+      if (segLen > 0.45) {
+        colliders.push(
+          { minX: rm.minX - 0.15, maxX: rm.minX + 0.15, minZ: rm.minZ, maxZ: rm.minZ + segLen, floor },
+          { minX: rm.minX - 0.15, maxX: rm.minX + 0.15, minZ: rm.maxZ - segLen, maxZ: rm.maxZ, floor }
+        );
+      }
+    }
+  }
+  return colliders;
+}
+
+export function validateFurniturePlacement(
+  house: HouseDef,
+  existingItems: Array<{ instanceId: string; itemId: string; x: number; z: number; rotY: number; floor: number }>,
+  itemId: string,
+  x: number,
+  z: number,
+  rotY: number,
+  floor: number,
+  ignoreInstanceId?: string
+): { valid: boolean; reason?: string } {
+  const def = FURNITURE_CATALOG[itemId];
+  if (!def) return { valid: false, reason: 'Unbekanntes Objekt.' };
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(rotY)) {
+    return { valid: false, reason: 'Ungültige Position.' };
+  }
+
+  const cos = Math.abs(Math.cos(rotY));
+  const sin = Math.abs(Math.sin(rotY));
+  const halfW = (def.size.w * cos + def.size.d * sin) / 2;
+  const halfD = (def.size.w * sin + def.size.d * cos) / 2;
+
+  const { minX, maxX, minZ, maxZ } = house.interiorBounds;
+  const wallPad = 0.18;
+  if (
+    x - halfW < minX + wallPad ||
+    x + halfW > maxX - wallPad ||
+    z - halfD < minZ + wallPad ||
+    z + halfD > maxZ - wallPad
+  ) {
+    return { valid: false, reason: 'Zu nah an einer Wand oder außerhalb des Hauses.' };
+  }
+
+  // Exit doorway clearance on ground floor (so players can always exit)
+  if (floor === 0) {
+    const dx = Math.abs(x - house.exitDoorLocal.x);
+    const dz = Math.abs(z - house.exitDoorLocal.z);
+    if (dx < halfW + 1.0 && dz < halfD + 1.1) {
+      return { valid: false, reason: 'Ausgangstür darf nicht blockiert werden.' };
+    }
+  }
+
+  // Interior room divider walls
+  const walls = getHouseWallColliders(house, floor);
+  for (const w of walls) {
+    if (x + halfW > w.minX && x - halfW < w.maxX && z + halfD > w.minZ && z - halfD < w.maxZ) {
+      return { valid: false, reason: 'Kollision mit einer Innenwand.' };
+    }
+  }
+
+  // Skip floor-overlap check only for flat rugs
+  if (def.id === 'rug_persian') {
+    return { valid: true };
+  }
+
+  // Check overlap against other non-rug objects on the same floor
+  for (const other of existingItems) {
+    if (other.floor !== floor) continue;
+    if (ignoreInstanceId && other.instanceId === ignoreInstanceId) continue;
+    const oDef = FURNITURE_CATALOG[other.itemId];
+    if (!oDef || oDef.id === 'rug_persian') continue;
+    const oCos = Math.abs(Math.cos(other.rotY));
+    const oSin = Math.abs(Math.sin(other.rotY));
+    const oHalfW = (oDef.size.w * oCos + oDef.size.d * oSin) / 2;
+    const oHalfD = (oDef.size.w * oSin + oDef.size.d * oCos) / 2;
+    const gap = 0.08;
+    if (
+      Math.abs(x - other.x) < halfW + oHalfW + gap &&
+      Math.abs(z - other.z) < halfD + oHalfD + gap
+    ) {
+      return { valid: false, reason: `Überschneidung mit „${oDef.name}“.` };
+    }
+  }
+
+  return { valid: true };
+}
 
 export function createInitialPlayerHouses(): Record<string, PlayerHouseState> {
   const out: Record<string, PlayerHouseState> = {};

@@ -29,7 +29,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           : await multiplayerClient.login(username, password);
       onAuthenticated(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Verbindung zum Server fehlgeschlagen.');
+      setError(err instanceof Error ? err.message : 'Anmeldung fehlgeschlagen.');
     } finally {
       setLoading(false);
     }
@@ -65,11 +65,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div className="mt-6 space-y-2.5 text-xs text-zinc-300">
             <div className="flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/65 px-3 py-2">
               <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
-              <span>Dauerhafte Server-Speicherung aller Welten, Geschäfte, Gebiete &amp; Spieler</span>
+              <span>Serverloses Peer-to-Peer (WebRTC) — kein eigener Server nötig</span>
             </div>
             <div className="flex items-center gap-2.5 rounded-lg border border-zinc-800 bg-zinc-950/65 px-3 py-2">
               <Lock className="h-4 w-4 shrink-0 text-amber-400" />
-              <span>Private &amp; öffentliche Welten mit Rollen-System, Freunden &amp; Einladungen</span>
+              <span>Welten werden beim Host lokal gespeichert &amp; per 6-stelligem Code geteilt</span>
             </div>
           </div>
 
@@ -175,7 +175,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               className="w-full rounded-lg bg-emerald-500 py-2.5 text-sm font-extrabold text-zinc-950 shadow-lg transition hover:bg-emerald-400 disabled:opacity-50"
             >
               {loading
-                ? 'Verbinde mit Server...'
+                ? 'Profil wird geladen...'
                 : mode === 'register'
                   ? 'Konto erstellen & zu „MEINE WELTEN“'
                   : 'Anmelden & zu „MEINE WELTEN“'}

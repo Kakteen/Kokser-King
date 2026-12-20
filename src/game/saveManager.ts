@@ -1,5 +1,4 @@
 import { parseGameState } from './gameLogic';
-import { multiplayerClient } from './multiplayerClient';
 import type { DistrictId, GameState, SaveSlotMeta } from './types';
 
 const SLOT_PREFIX = 'syndicat_i_slot_';
@@ -39,18 +38,15 @@ export function formatPlayTime(seconds: number): string {
 export function formatSaveDate(timestamp: number): string {
   if (!timestamp) return 'Noch nie';
   const d = new Date(timestamp);
-  return d.toLocaleDateString('de-DE', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  }) + ' Uhr';
-}
-
-function getAuthHeader(): Record<string, string> {
-  const token = multiplayerClient.getToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  return (
+    d.toLocaleDateString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    }) + ' Uhr'
+  );
 }
 
 export function buildSlotMetaFromState(
@@ -109,7 +105,12 @@ export function readLocalSlotMeta(slotIndex: number): SaveSlotMeta {
   try {
     const parsed = JSON.parse(raw) as Partial<GameState>;
     const full = parseGameState(parsed);
-    return buildSlotMetaFromState(slotIndex, full.slotName || `Speicherplatz ${slotIndex}`, full, full.playTimeSec || 0);
+    return buildSlotMetaFromState(
+      slotIndex,
+      full.slotName || `Speicherplatz ${slotIndex}`,
+      full,
+      full.playTimeSec || 0
+    );
   } catch {
     return {
       slotIndex,
@@ -128,39 +129,7 @@ export function readLocalSlotMeta(slotIndex: number): SaveSlotMeta {
 }
 
 export async function listSaveSlots(): Promise<SaveSlotMeta[]> {
-  // Always prepare local fallback meta
-  const localSlots: SaveSlotMeta[] = [
-    readLocalSlotMeta(1),
-    readLocalSlotMeta(2),
-    readLocalSlotMeta(3),
-  ];
-
-  try {
-    const res = await fetch('/api/save-slots', {
-      headers: { ...getAuthHeader() },
-    });
-    if (res.ok) {
-      const data = await res.json() as { slots?: SaveSlotMeta[] };
-      if (Array.isArray(data.slots) && data.slots.length === 3) {
-        // Merge with local if server slot is empty but local has data
-        return data.slots.map((serverSlot, idx) => {
-          const localSlot = localSlots[idx];
-          if (!serverSlot.hasData && localSlot?.hasData) {
-            return localSlot;
-          }
-          if (serverSlot.hasData && localSlot?.hasData) {
-            // Pick newest
-            return serverSlot.updatedAt >= localSlot.updatedAt ? serverSlot : localSlot;
-          }
-          return serverSlot;
-        });
-      }
-    }
-  } catch {
-    // Ignore network error and return local slots
-  }
-
-  return localSlots;
+  return [readLocalSlotMeta(1), readLocalSlotMeta(2), readLocalSlotMeta(3)];
 }
 
 export async function saveSlot(
@@ -179,7 +148,6 @@ export async function saveSlot(
     slotName: name,
   };
 
-  // 1. Dual Local Persistence with automatic backup
   try {
     const existing = localStorage.getItem(`${SLOT_PREFIX}${safeSlot}`);
     if (existing) {
@@ -193,58 +161,20 @@ export async function saveSlot(
     setActiveSlotIndex(safeSlot);
   } catch (err) {
     console.warn('LocalStorage save failed:', err);
+    return {
+      ok: false,
+      meta: buildSlotMetaFromState(safeSlot, name, payload, payload.playTimeSec || 0),
+      error: 'Speicherplatz konnte lokal nicht geschrieben werden (Speicher evtl. voll).',
+    };
   }
 
-  const meta = buildSlotMetaFromState(safeSlot, name, payload, payload.playTimeSec || 0);
-
-  // 2. Server Persistence in SQLite
-  try {
-    const res = await fetch(`/api/save-slots/${safeSlot}`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeader(),
-      },
-      body: JSON.stringify({
-        name,
-        state: payload,
-        playTimeSec: payload.playTimeSec || 0,
-      }),
-    });
-    if (res.ok) {
-      const data = await res.json() as { slot?: SaveSlotMeta };
-      return { ok: true, meta: data.slot || meta };
-    }
-  } catch {
-    // Network offline; local save succeeded
-  }
-
-  return { ok: true, meta };
+  return { ok: true, meta: buildSlotMetaFromState(safeSlot, name, payload, payload.playTimeSec || 0) };
 }
 
 export async function loadSlot(
   slotIndex: number
 ): Promise<{ ok: boolean; state: GameState | null; error?: string }> {
   const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
-
-  // 1. Try server first
-  try {
-    const res = await fetch(`/api/save-slots/${safeSlot}`, {
-      headers: { ...getAuthHeader() },
-    });
-    if (res.ok) {
-      const data = await res.json() as { state?: Partial<GameState> };
-      if (data?.state) {
-        const full = parseGameState(data.state);
-        setActiveSlotIndex(safeSlot);
-        return { ok: true, state: full };
-      }
-    }
-  } catch {
-    // Fall back to local
-  }
-
-  // 2. Fall back to local storage
   const raw = readLocalSlotRaw(safeSlot);
   if (!raw) {
     return { ok: false, state: null, error: 'Kein Spielstand auf diesem Speicherplatz vorhanden.' };
@@ -255,7 +185,6 @@ export async function loadSlot(
     setActiveSlotIndex(safeSlot);
     return { ok: true, state: full };
   } catch {
-    // Try backup if available
     try {
       const bkp = localStorage.getItem(`${SLOT_PREFIX}${safeSlot}_backup`);
       if (bkp) {
@@ -264,7 +193,7 @@ export async function loadSlot(
         return { ok: true, state: full };
       }
     } catch {
-      // Corrupt
+      // Corrupt backup as well
     }
     return { ok: false, state: null, error: 'Spielstand ist beschädigt.' };
   }
@@ -273,59 +202,32 @@ export async function loadSlot(
 export async function renameSlot(slotIndex: number, newName: string): Promise<boolean> {
   const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
   const clean = newName.trim() || `Speicherplatz ${safeSlot}`;
-
-  // Update local
   try {
     const raw = readLocalSlotRaw(safeSlot);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<GameState>;
-      parsed.slotName = clean;
-      localStorage.setItem(`${SLOT_PREFIX}${safeSlot}`, JSON.stringify(parsed));
-      if (safeSlot === 1) {
-        localStorage.setItem(LEGACY_SAVE_KEY, JSON.stringify(parsed));
-      }
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Partial<GameState>;
+    parsed.slotName = clean;
+    const serialized = JSON.stringify(parsed);
+    localStorage.setItem(`${SLOT_PREFIX}${safeSlot}`, serialized);
+    if (safeSlot === 1) {
+      localStorage.setItem(LEGACY_SAVE_KEY, serialized);
     }
+    return true;
   } catch {
-    // Ignore
-  }
-
-  // Update server
-  try {
-    const res = await fetch(`/api/save-slots/${safeSlot}/rename`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        ...getAuthHeader(),
-      },
-      body: JSON.stringify({ name: clean }),
-    });
-    return res.ok;
-  } catch {
-    return true; // Local update succeeded
+    return false;
   }
 }
 
 export async function deleteSlot(slotIndex: number): Promise<boolean> {
   const safeSlot = Math.max(1, Math.min(3, Math.round(slotIndex)));
-
-  // Delete local
   try {
     localStorage.removeItem(`${SLOT_PREFIX}${safeSlot}`);
+    localStorage.removeItem(`${SLOT_PREFIX}${safeSlot}_backup`);
     if (safeSlot === 1) {
       localStorage.removeItem(LEGACY_SAVE_KEY);
     }
-  } catch {
-    // Ignore
-  }
-
-  // Delete server
-  try {
-    const res = await fetch(`/api/save-slots/${safeSlot}`, {
-      method: 'DELETE',
-      headers: { ...getAuthHeader() },
-    });
-    return res.ok;
-  } catch {
     return true;
+  } catch {
+    return false;
   }
 }

@@ -22,10 +22,17 @@ import {
   FurnitureCategory,
   HOUSE_BY_ID,
   SEED_GROW_CONFIG,
+  computePlantGrowthStatus,
+  isSoilItem,
 } from '../game/housesData';
 import type { PlacementToolState } from '../game/GameWorldCanvas';
 import type { WorldMemberSummary } from '../game/multiplayerTypes';
-import type { GameState, HouseSessionState, PlacedFurnitureItem } from '../game/types';
+import type {
+  GameState,
+  HouseSessionState,
+  NearbyPotOverlay,
+  PlacedFurnitureItem,
+} from '../game/types';
 
 interface HouseInteriorHudProps {
   session: HouseSessionState;
@@ -40,13 +47,15 @@ interface HouseInteriorHudProps {
   worldMembers: WorldMemberSummary[];
   activePotInstanceId: string | null;
   activeMixerInstanceId: string | null;
+  nearbyPotOverlay?: NearbyPotOverlay | null;
   onExitHouse: () => void;
   onSelectFloor: (floor: number) => void;
   onChangePlacementTool: (next: PlacementToolState) => void;
   onTriggerPlaceBeforeMe: () => void;
-  onRemoveFurniture: (instanceId: string) => void;
+  onRemoveFurniture: (instanceId: string, pickupToInventory?: boolean) => void;
   onClosePotModal: () => void;
   onCloseMixerModal: () => void;
+  onFillPotSoil: (houseId: string, instanceId: string, soilItemId: string) => void;
   onPlantSeed: (houseId: string, instanceId: string, seedId: string) => void;
   onHarvestPot: (houseId: string, instanceId: string) => void;
   onRunMixer: (ingredientIds: string[]) => void;
@@ -55,6 +64,7 @@ interface HouseInteriorHudProps {
     allowedVisitors: string[],
     isPublicToWorld: boolean
   ) => void;
+  isTouchMode?: boolean;
 }
 
 const CATEGORY_TABS: { id: 'all' | FurnitureCategory; label: string }[] = [
@@ -82,6 +92,7 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
   worldMembers,
   activePotInstanceId,
   activeMixerInstanceId,
+  nearbyPotOverlay,
   onExitHouse,
   onSelectFloor,
   onChangePlacementTool,
@@ -89,10 +100,12 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
   onRemoveFurniture,
   onClosePotModal,
   onCloseMixerModal,
+  onFillPotSoil,
   onPlantSeed,
   onHarvestPot,
   onRunMixer,
   onSetVisitPermission,
+  isTouchMode = false,
 }) => {
   const house = HOUSE_BY_ID[session.houseId];
   const [catalogOpen, setCatalogOpen] = useState(false);
@@ -150,6 +163,22 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
       Object.entries(gameState.backpack)
         .filter(([id, qty]) => qty > 0 && Boolean(SEED_GROW_CONFIG[id]))
         .map(([id, qty]) => ({ id, qty, item: ITEMS[id], cfg: SEED_GROW_CONFIG[id] })),
+    [gameState.backpack]
+  );
+
+  const availableSoils = useMemo(
+    () =>
+      Object.entries(gameState.backpack)
+        .filter(([id, qty]) => qty > 0 && isSoilItem(id))
+        .map(([id, qty]) => ({ id, qty, item: ITEMS[id] })),
+    [gameState.backpack]
+  );
+
+  const inventoryPots = useMemo(
+    () =>
+      Object.entries(gameState.backpack)
+        .filter(([id, qty]) => qty > 0 && Boolean(FURNITURE_CATALOG[id]?.isPot))
+        .map(([id, qty]) => ({ id, qty, def: FURNITURE_CATALOG[id] })),
     [gameState.backpack]
   );
 
@@ -279,7 +308,11 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
 
       {/* Active Placement Tool Bar (Bottom-Center when placing, moving or deleting) */}
       {canFurnish && (placementTool.itemId || placementTool.movingInstanceId || placementTool.deleteMode) && (
-        <div className="pointer-events-auto fixed bottom-24 left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-cyan-500/60 bg-[#0d121d]/95 px-3 py-2 text-xs text-white shadow-2xl">
+        <div
+          className={`pointer-events-auto fixed left-1/2 z-30 flex -translate-x-1/2 flex-wrap items-center justify-center gap-2 rounded-xl border border-cyan-500/60 bg-[#0d121d]/95 px-3 py-2 text-xs text-white shadow-2xl ${
+            isTouchMode ? 'bottom-36 max-w-[92vw]' : 'bottom-24'
+          }`}
+        >
           <span className="font-bold text-cyan-300">
             {placementTool.itemId
               ? `Platzieren: ${FURNITURE_CATALOG[placementTool.itemId]?.name}`
@@ -298,15 +331,15 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
                     rotY: (placementTool.rotY + Math.PI / 2) % (Math.PI * 2),
                   })
                 }
-                className="flex min-h-[38px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-semibold hover:bg-zinc-800"
+                className="flex min-h-[42px] items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 font-semibold hover:bg-zinc-800"
               >
                 <RotateCw className="h-3.5 w-3.5" />
-                Drehen [R]
+                {isTouchMode ? 'Drehen' : 'Drehen [R]'}
               </button>
               <button
                 type="button"
                 onClick={onTriggerPlaceBeforeMe}
-                className="flex min-h-[38px] items-center gap-1 rounded-lg bg-emerald-600 px-3 font-bold text-white hover:bg-emerald-500"
+                className="flex min-h-[42px] items-center gap-1 rounded-lg bg-emerald-600 px-3 font-bold text-white hover:bg-emerald-500"
               >
                 <Check className="h-3.5 w-3.5" />
                 Vor mir platzieren
@@ -371,8 +404,55 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
 
           {/* Catalog Items */}
           <div className="flex-1 space-y-2 overflow-y-auto p-3">
+            {inventoryPots.length > 0 && (
+              <div className="mb-3 rounded-lg border border-emerald-500/40 bg-emerald-950/25 p-2.5 space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  Eigene Töpfe aus deinem Rucksack (0 $)
+                </div>
+                {inventoryPots.map(({ id, qty, def }) => {
+                  const selected = placementTool.itemId === def.id;
+                  const atCap = furniture.length >= house.maxFurniture;
+                  return (
+                    <div
+                      key={id}
+                      className="flex items-center justify-between gap-2 rounded border border-emerald-800/60 bg-zinc-950/80 p-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-white">
+                          {def.name} ({qty}x)
+                        </div>
+                        <div className="text-[10px] text-emerald-300/80">
+                          Im Gartenshop gekauft · Kostenlos platzierbar
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={atCap}
+                        onClick={() =>
+                          onChangePlacementTool({
+                            itemId: selected ? null : def.id,
+                            rotY: 0,
+                            deleteMode: false,
+                            movingInstanceId: null,
+                          })
+                        }
+                        className={`min-h-[34px] shrink-0 rounded px-2.5 text-[11px] font-bold ${
+                          selected
+                            ? 'bg-cyan-500 text-zinc-950'
+                            : 'bg-emerald-600 text-white hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500'
+                        }`}
+                      >
+                        {selected ? 'Gewählt' : 'Platzieren'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {filteredCatalog.map((item) => {
-              const affordable = totalFunds >= item.price;
+              const inPackQty = item.isPot ? gameState.backpack[item.id] ?? 0 : 0;
+              const affordable = inPackQty > 0 || totalFunds >= item.price;
               const atCap = furniture.length >= house.maxFurniture;
               const selected = placementTool.itemId === item.id;
               return (
@@ -392,7 +472,9 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
                     </div>
                     <p className="mt-0.5 text-[11px] text-zinc-400">{item.description}</p>
                     <div className="mt-1 text-xs font-bold text-amber-400">
-                      ${item.price.toLocaleString('de-DE')}
+                      {inPackQty > 0
+                        ? `Im Rucksack (${inPackQty}x)`
+                        : `$${item.price.toLocaleString('de-DE')}`}
                     </div>
                   </div>
                   <button
@@ -478,11 +560,21 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
                           >
                             <Move className="h-3.5 w-3.5" />
                           </button>
+                          {def?.isPot && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveFurniture(inst.instanceId, true)}
+                              className="flex h-8 items-center justify-center rounded border border-emerald-700/70 bg-emerald-950/60 px-2 text-[10px] font-bold text-emerald-300 hover:bg-emerald-900/60"
+                              title="Topf in den Rucksack aufnehmen"
+                            >
+                              Aufnehmen
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => onRemoveFurniture(inst.instanceId)}
+                            onClick={() => onRemoveFurniture(inst.instanceId, false)}
                             className="flex h-8 w-8 items-center justify-center rounded border border-zinc-700 bg-zinc-900 text-red-400 hover:bg-red-500/15"
-                            title="Entfernen"
+                            title="Entfernen (50% Erstattung)"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -561,6 +653,66 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
         </div>
       )}
 
+      {/* Floating Screen-Projected Above-Plant Growth Display (PC & Touchscreen) */}
+      {nearbyPotOverlay && !activePot && !activeMixerInstanceId && !catalogOpen && !permOpen && (
+        <div
+          className="pointer-events-auto fixed z-20 w-60 -translate-x-1/2 -translate-y-full rounded-xl border-2 border-zinc-900 bg-[#0d121d]/95 p-2.5 text-zinc-100 shadow-2xl"
+          style={{
+            left: `${Math.max(130, Math.min(window.innerWidth - 130, nearbyPotOverlay.screenX))}px`,
+            top: `${Math.max(120, Math.min(window.innerHeight - 160, nearbyPotOverlay.screenY))}px`,
+          }}
+        >
+          {nearbyPotOverlay.hasPlant ? (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-xs font-bold">
+                <span className="truncate text-emerald-300">{nearbyPotOverlay.plantName}</span>
+                <span className="font-mono-num text-white">{nearbyPotOverlay.pct}%</span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded bg-zinc-800">
+                <div
+                  className={`h-full transition-all ${
+                    nearbyPotOverlay.ready ? 'bg-emerald-400' : 'bg-amber-400'
+                  }`}
+                  style={{ width: `${nearbyPotOverlay.pct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[10px]">
+                <span className="font-semibold text-zinc-300">
+                  {nearbyPotOverlay.ready ? 'Ausgewachsen – Ernte bereit' : nearbyPotOverlay.stageLabel}
+                </span>
+                {!nearbyPotOverlay.ready && nearbyPotOverlay.remainingText && (
+                  <span className="font-mono-num font-bold text-amber-300">
+                    {nearbyPotOverlay.remainingText}
+                  </span>
+                )}
+              </div>
+              {nearbyPotOverlay.ready && nearbyPotOverlay.isOwner && (
+                <button
+                  type="button"
+                  onClick={() => onHarvestPot(session.houseId, nearbyPotOverlay.instanceId)}
+                  className="mt-1 min-h-[34px] w-full rounded-lg bg-emerald-600 px-3 py-1 text-xs font-bold text-white shadow hover:bg-emerald-500"
+                >
+                  Ernten (+{nearbyPotOverlay.yieldQty}x {nearbyPotOverlay.fruitName})
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-1 text-center">
+              <div className="text-xs font-bold text-white">{nearbyPotOverlay.potName}</div>
+              <div className="text-[10px] font-semibold text-zinc-300">
+                {nearbyPotOverlay.hasSoil
+                  ? isTouchMode
+                    ? `Mit Erde bereit (${nearbyPotOverlay.soilName}) · Samen pflanzen`
+                    : `Mit Erde bereit (${nearbyPotOverlay.soilName}) · [E] Samen pflanzen`
+                  : isTouchMode
+                    ? 'Leer · Erde einfüllen möglich'
+                    : 'Leer · [E] Erde aus dem Gartenshop einfüllen'}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Blumentopf Modal */}
       {activePot && activePotDef && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
@@ -581,80 +733,150 @@ export const HouseInteriorHud: React.FC<HouseInteriorHudProps> = ({
 
             {activePot.plant ? (
               (() => {
-                const elapsed = Math.max(0, (Date.now() - activePot.plant.plantedAt) / 1000);
-                const pct = Math.min(100, Math.round((elapsed / activePot.plant.growDurationSec) * 100));
-                const remaining = Math.max(0, Math.ceil(activePot.plant.growDurationSec - elapsed));
-                const ready = remaining === 0;
-                const seedName = ITEMS[activePot.plant.seedId]?.name ?? activePot.plant.seedId;
-                const yieldName = ITEMS[activePot.plant.yieldItemId]?.name ?? activePot.plant.yieldItemId;
+                const growth = computePlantGrowthStatus(activePot.plant, Date.now());
+                const plantTitle =
+                  growth.seedCfg?.plantName ?? ITEMS[activePot.plant.seedId]?.name ?? activePot.plant.seedId;
+                const fruitId = growth.seedCfg?.fruitItemId ?? activePot.plant.yieldItemId;
+                const yieldName = ITEMS[fruitId]?.name ?? growth.seedCfg?.fruitName ?? fruitId;
+                const unitPrice = growth.seedCfg?.fruitUnitPrice ?? ITEMS[fruitId]?.baseStreetPrice ?? 0;
+                const priceStr = unitPrice.toLocaleString('de-DE', {
+                  minimumFractionDigits: Number.isInteger(unitPrice) ? 0 : 2,
+                  maximumFractionDigits: 2,
+                });
+                const totalMin = Math.round(growth.growDurationSec / 60);
                 return (
                   <div className="space-y-4">
-                    <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-3.5">
-                      <div className="flex justify-between text-xs font-semibold">
-                        <span className="text-emerald-300">{seedName}</span>
-                        <span className="tabular-nums text-zinc-300">
-                          {ready ? 'Erntebereit!' : `${remaining}s verbleibend`}
-                        </span>
+                    <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-3.5 space-y-2.5">
+                      <div className="flex items-center justify-between text-xs font-bold">
+                        <span className="text-emerald-300 text-sm">{plantTitle}</span>
+                        <span className="font-mono-num text-white">{growth.pct}%</span>
                       </div>
-                      <div className="mt-2 h-2.5 w-full overflow-hidden rounded bg-zinc-800">
+                      <div className="h-3 w-full overflow-hidden rounded bg-zinc-800">
                         <div
-                          className="h-full bg-emerald-500 transition-all"
-                          style={{ width: `${pct}%` }}
+                          className={`h-full transition-all ${
+                            growth.ready ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                          style={{ width: `${growth.pct}%` }}
                         />
                       </div>
-                      <div className="mt-2 text-xs text-zinc-400">
-                        Erwarteter Ertrag: {activePot.plant.yieldQty}x {yieldName}
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-zinc-200">
+                          {growth.ready
+                            ? 'Ausgewachsen – Ernte bereit'
+                            : `Stufe: ${growth.stageLabel}`}
+                        </span>
+                        {!growth.ready && growth.remainingText && (
+                          <span className="font-mono-num font-bold text-amber-300">
+                            {growth.remainingText} verbleibend
+                          </span>
+                        )}
+                      </div>
+                      <div className="border-t border-zinc-800 pt-2 text-[11px] text-zinc-400 space-y-0.5">
+                        <div>
+                          Wachstumsdauer dieser Sorte: <strong className="text-zinc-200">Exakt {totalMin} Minuten</strong>
+                        </div>
+                        <div>
+                          Ertrag bei Ernte: <strong className="text-emerald-300">{activePot.plant.yieldQty}x {yieldName}</strong> (${priceStr}/Stk.)
+                        </div>
                       </div>
                     </div>
 
                     <button
                       type="button"
-                      disabled={!ready}
+                      disabled={!growth.ready || !isOwner}
                       onClick={() => onHarvestPot(session.houseId, activePot.instanceId)}
                       className={`min-h-[44px] w-full rounded-lg px-4 text-sm font-bold transition ${
-                        ready
+                        growth.ready && isOwner
                           ? 'bg-emerald-600 text-white hover:bg-emerald-500'
                           : 'cursor-not-allowed bg-zinc-800 text-zinc-500'
                       }`}
                     >
-                      {ready ? `Jetzt ernten (+${activePot.plant.yieldQty}x ${yieldName})` : 'Wächst noch…'}
+                      {growth.ready
+                        ? `Ernten (+${activePot.plant.yieldQty}x ${yieldName})`
+                        : 'Ernte noch gesperrt (unter 100%)'}
                     </button>
                   </div>
                 );
               })()
+            ) : !activePot.soilItemId ? (
+              <div className="space-y-3">
+                <div className="rounded-lg border border-amber-600/50 bg-amber-950/30 p-3 text-xs text-amber-100">
+                  <strong>Schritt 1: Erde einfüllen.</strong> Dieser Blumentopf ist noch leer. Fülle zuerst Erde aus dem Gartenshop „Grüner Daumen“ ein, bevor du einen Samen pflanzen kannst.
+                </div>
+                {availableSoils.length === 0 ? (
+                  <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4 text-center text-xs text-zinc-400">
+                    Keine Erde im Rucksack. Besuche den <strong>Gartenshop „Grüner Daumen“</strong> in der Vorstadt!
+                  </div>
+                ) : (
+                  <div className="max-h-56 space-y-2 overflow-y-auto">
+                    {availableSoils.map(({ id, qty, item }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        disabled={!isOwner}
+                        onClick={() => onFillPotSoil(session.houseId, activePot.instanceId, id)}
+                        className="flex min-h-[44px] w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-left transition hover:border-amber-500/60 hover:bg-zinc-800 disabled:opacity-50"
+                      >
+                        <div>
+                          <div className="text-xs font-bold text-white">
+                            {item?.name ?? id} ({qty}x im Rucksack)
+                          </div>
+                          <div className="text-[11px] text-zinc-400">{item?.description}</div>
+                        </div>
+                        <span className="rounded bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                          Einfüllen
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="space-y-2.5">
-                <p className="text-xs text-zinc-400">
-                  Wähle Samen aus deinem Rucksack, um sie in diesem Blumentopf anzubauen:
-                </p>
+                <div className="rounded-lg border border-emerald-700/50 bg-emerald-950/25 px-3 py-2 text-xs text-emerald-200">
+                  Erde gefüllt: <strong>{ITEMS[activePot.soilItemId]?.name ?? activePot.soilItemId}</strong> · Jetzt Samen vom illegalen Händler einpflanzen!
+                </div>
+                {activePot.lastHarvest && (
+                  <div className="text-[11px] text-zinc-400">
+                    Letzte Ernte: {activePot.lastHarvest.qty}x {ITEMS[activePot.lastHarvest.fruitItemId]?.name ?? activePot.lastHarvest.fruitItemId}
+                  </div>
+                )}
                 {availableSeeds.length === 0 ? (
                   <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4 text-center text-xs text-zinc-400">
-                    Keine Samen im Rucksack. Kaufe neue Sorten beim Lieferanten!
+                    Keine Samen im Rucksack. Samen gibt es <strong>ausschließlich beim illegalen Händler</strong> (z. B. Bruno „Ecke“ Vogt in Downtown)!
                   </div>
                 ) : (
                   <div className="max-h-64 space-y-2 overflow-y-auto">
-                    {availableSeeds.map(({ id, qty, item, cfg }) => {
-                      const dur = Math.max(
-                        6,
-                        Math.round(cfg.baseGrowSec / (activePotDef.potSpeedMultiplier ?? 1))
-                      );
+                    {availableSeeds.map(({ id, qty, cfg }) => {
+                      const durMin = Math.round(cfg.baseGrowSec / 60);
                       const yQty = cfg.baseYieldQty + (activePotDef.potYieldBonus ?? 0);
+                      const priceStr = cfg.fruitUnitPrice.toLocaleString('de-DE', {
+                        minimumFractionDigits: Number.isInteger(cfg.fruitUnitPrice) ? 0 : 2,
+                        maximumFractionDigits: 2,
+                      });
                       return (
                         <button
                           key={id}
                           type="button"
+                          disabled={!isOwner}
                           onClick={() => onPlantSeed(session.houseId, activePot.instanceId, id)}
-                          className="flex min-h-[46px] w-full items-center justify-between rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-left transition hover:border-emerald-500/60 hover:bg-zinc-800"
+                          className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-900 px-3 py-2 text-left transition hover:border-emerald-500/60 hover:bg-zinc-800 disabled:opacity-50"
                         >
-                          <div>
-                            <div className="text-xs font-bold text-white">
-                              {item?.name ?? id} ({qty}x im Rucksack)
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold text-white">
+                              <span>{cfg.plantName} Samen ({qty}x)</span>
+                              <span
+                                className="rounded border px-1.5 py-0.5 text-[10px]"
+                                style={{ borderColor: `${cfg.color}80`, color: cfg.color }}
+                              >
+                                {cfg.rarity}
+                              </span>
                             </div>
                             <div className="text-[11px] text-zinc-400">
-                              Dauer: {dur}s · Ertrag: {yQty}x {ITEMS[cfg.yieldItemId]?.name}
+                              Exakt {durMin} Min. · Ertrag: {yQty}x {cfg.fruitName} (${priceStr}/Stk.)
                             </div>
                           </div>
-                          <span className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white">
+                          <span className="shrink-0 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white">
                             Pflanzen
                           </span>
                         </button>

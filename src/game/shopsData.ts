@@ -56,7 +56,7 @@ export const GARDEN_SHOP_ITEMS: ShopItemDef[] = [
 
   // Töpfe & Behälter
   { id: 'pot_klassik', name: 'Blumentopf „Klassik“', category: 'Töpfe', price: 120, description: 'Terrakotta-Pflanztopf für alle Samen-Sorten.', color: '#b45309', isFurniture: true, furnitureItemId: 'pot_basic' },
-  { id: 'pot_hydro_shop', name: 'Hydroponik-Blumentopf „Pro“', category: 'Töpfe', price: 340, description: 'Beleuchtetes Hydro-System mit schnellerem Wachstum.', color: '#06b6d4', isFurniture: true, furnitureItemId: 'pot_hydro' },
+  { id: 'pot_hydro_shop', name: 'Hydroponik-Blumentopf „Pro“', category: 'Töpfe', price: 340, description: 'Beleuchtetes Hydro-System mit +1 Bonus-Frucht (Reifezeit bleibt exakt 10/15 Min.).', color: '#06b6d4', isFurniture: true, furnitureItemId: 'pot_hydro' },
   { id: 'topf_klein', name: 'Kleiner Blumentopf', category: 'Töpfe', price: 40, description: 'Kompakter Keramiktopf für kleine Setzlinge.', color: '#d97706' },
   { id: 'topf_mittel', name: 'Mittlerer Pflanzkübel', category: 'Töpfe', price: 75, description: 'Robuster Kübel für wachsende Pflanzen.', color: '#b45309' },
   { id: 'topf_keramik', name: 'Designer-Keramiktopf', category: 'Töpfe', price: 110, description: 'Eleganter glasierter Keramiktopf.', color: '#3b82f6' },
@@ -74,15 +74,6 @@ export const GARDEN_SHOP_ITEMS: ShopItemDef[] = [
   { id: 'gear_weg', name: 'Gartenweg-Fliese', category: 'Ausstattung', price: 95, description: 'Steinplatte für Gartenwege.', color: '#71717a' },
   { id: 'gear_stein', name: 'Dekorativer Gartenstein', category: 'Ausstattung', price: 40, description: 'Naturstein zur Beetgestaltung.', color: '#a8a29e' },
   { id: 'gear_set', name: 'Gartenmöbel-Set', category: 'Ausstattung', price: 290, description: 'Tisch und Stühle für den Außenbereich.', color: '#334155' },
-];
-
-export const SEED_SHOP_ITEMS: ShopItemDef[] = [
-  { id: 's_og_kush', name: 'OG Kush', category: 'Samen', price: 50, description: 'Klassische Genetik. Gewöhnlicher Strain mit robustem Wachstum.', color: '#4ade80', rarity: 'Gewöhnlich', isSeed: true, seedId: 'samen_gruen' },
-  { id: 's_sour_diesel', name: 'Sour Diesel', category: 'Samen', price: 125, description: 'Belebender Strain. Ungewöhnliche Genetik mit kräftigem Ertrag.', color: '#84cc16', rarity: 'Ungewöhnlich', isSeed: true, seedId: 'samen_sour_diesel' },
-  { id: 's_purple_haze', name: 'Purple Haze', category: 'Samen', price: 250, description: 'Legendäre lila Blüten. Seltene Genetik für hohe Margen.', color: '#a855f7', rarity: 'Selten', isSeed: true, seedId: 'samen_purple_haze' },
-  { id: 's_white_widow', name: 'White Widow', category: 'Samen', price: 375, description: 'Harzreiche Blütenpracht. Sehr seltene Genetik mit exzellenter Qualität.', color: '#f43f5e', rarity: 'Sehr selten', isSeed: true, seedId: 'samen_white_widow' },
-  { id: 's_blue_dream', name: 'Blue Dream', category: 'Samen', price: 500, description: 'Epischer Hybrid. Extrem hohe Nachfrage im High-End-Markt.', color: '#3b82f6', rarity: 'Episch', isSeed: true, seedId: 'samen_blue_dream' },
-  { id: 's_gorilla_glue', name: 'Gorilla Glue', category: 'Samen', price: 750, description: 'Legendärer Top-Strain. Maximale Erträge und exklusiver Schwarzmarkt-Wert.', color: '#eab308', rarity: 'Legendär', isSeed: true, seedId: 'samen_gorilla_glue' },
 ];
 
 export const WORLD_SHOPS: ShopDef[] = [
@@ -103,7 +94,7 @@ export const WORLD_SHOPS: ShopDef[] = [
   {
     id: 'shop_garden',
     name: 'Gartenshop „Grüner Daumen“',
-    subtitle: 'Erde, Töpfe und Gartenausstattung',
+    subtitle: 'Erde, Blumentöpfe und Gartenausstattung (keine Samen)',
     district: 'vorstadt',
     pos: { x: -210, z: -110 },
     doorPos: { x: -201, z: -110 },
@@ -113,20 +104,6 @@ export const WORLD_SHOPS: ShopDef[] = [
     exteriorStyle: 'garden_store',
     accentColor: '#22c55e',
     items: GARDEN_SHOP_ITEMS,
-  },
-  {
-    id: 'shop_seeds',
-    name: 'Samen-Shop „Botanica Secreto“',
-    subtitle: 'Exklusive Genetik & Premium-Samen',
-    district: 'downtown',
-    pos: { x: -75, z: -45 },
-    doorPos: { x: -84, z: -45 },
-    signPos: { x: -86, z: -41 },
-    vendorName: 'Professor Marcus',
-    vendorRole: 'Genetik-Spezialist',
-    exteriorStyle: 'seed_store',
-    accentColor: '#eab308',
-    items: SEED_SHOP_ITEMS,
   },
 ];
 

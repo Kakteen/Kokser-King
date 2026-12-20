@@ -12,7 +12,11 @@ import {
   Compass,
   CheckCircle2,
   Swords,
+  Sprout,
+  Clock,
+  Sparkles,
 } from 'lucide-react';
+import { SEED_GROW_CONFIG, isIllegalDealerSeed } from '../game/housesData';
 import {
   BENZIE_STORY_CHAPTERS,
   CARTEL_NPCS,
@@ -121,6 +125,15 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
 
   // Supplier lookup
   const supplier = useMemo(() => SUPPLIERS.find((s) => s.id === target.id), [target.id]);
+  const [supplierTab, setSupplierTab] = useState<'seeds' | 'supplies'>('seeds');
+  const supplierSeedIds = useMemo(
+    () => (supplier ? supplier.itemIds.filter((id) => isIllegalDealerSeed(id)) : []),
+    [supplier]
+  );
+  const supplierSupplyIds = useMemo(
+    () => (supplier ? supplier.itemIds.filter((id) => !isIllegalDealerSeed(id) && ITEMS[id]?.category !== 'product') : []),
+    [supplier]
+  );
 
   // Order lookup
   const order = useMemo(() => state.orders.find((o) => o.id === target.id), [state.orders, target.id]);
@@ -354,47 +367,164 @@ export const InteractionModal: React.FC<InteractionModalProps> = ({
                     <span>Rucksack: <strong className="font-mono-num text-zinc-200">{backpackUsed} / {backpackCap}</strong></span>
                   </div>
 
-                  {supplier.itemIds.map((itemId) => {
-                    const item = ITEMS[itemId];
-                    const locked = state.level < item.minLevel;
-                    const canAfford1 = state.cash >= item.buyPrice && backpackUsed < backpackCap;
-                    const canAfford5 = state.cash >= item.buyPrice * 5 && backpackUsed + 5 <= backpackCap;
-                    return (
-                      <div
-                        key={itemId}
-                        className="flex items-center justify-between gap-3 rounded border border-zinc-800 bg-zinc-900 p-3"
-                      >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-semibold text-zinc-100">{item.name}</span>
-                            {locked && (
-                              <span className="text-xs text-amber-400">Ab Level {item.minLevel}</span>
-                            )}
-                          </div>
-                          <p className="text-xs text-zinc-400">{item.description}</p>
-                          <div className="font-mono-num mt-1 text-xs text-emerald-400">
-                            ${item.buyPrice} / Stück
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          <button
-                            disabled={locked || !canAfford1}
-                            onClick={() => onBuyWholesale(itemId, 1, 0, supplier.id)}
-                            className="rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
-                          >
-                            +1
-                          </button>
-                          <button
-                            disabled={locked || !canAfford5}
-                            onClick={() => onBuyWholesale(itemId, 5, 0, supplier.id)}
-                            className="rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
-                          >
-                            +5
-                          </button>
-                        </div>
+                  {/* Dedicated Tabs: Illegale Samen vs. Rohstoffe */}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSupplierTab('seeds')}
+                      className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition ${
+                        supplierTab === 'seeds'
+                          ? 'border-emerald-500 bg-emerald-600/20 text-emerald-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Sprout className="h-3.5 w-3.5" />
+                      Illegale Samen ({supplierSeedIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSupplierTab('supplies')}
+                      className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-bold transition ${
+                        supplierTab === 'supplies'
+                          ? 'border-amber-500 bg-amber-600/20 text-amber-200'
+                          : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Package className="h-3.5 w-3.5" />
+                      Rohstoffe & Zusätze ({supplierSupplyIds.length})
+                    </button>
+                  </div>
+
+                  {supplierTab === 'seeds' ? (
+                    <div className="space-y-2.5">
+                      <div className="rounded border border-emerald-700/50 bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-200">
+                        Samen gibt es <strong>nur hier beim illegalen Händler</strong>. Kaufe Topf &amp; Erde im Gartenshop, pflanze in deiner Wohnung an und ernte nach fester Wachstumsdauer (<strong>10 Min.</strong> normal / <strong>15 Min.</strong> selten).
                       </div>
-                    );
-                  })}
+                      {supplierSeedIds.map((itemId) => {
+                        const item = ITEMS[itemId];
+                        const cfg = SEED_GROW_CONFIG[itemId];
+                        if (!item || !cfg) return null;
+                        const locked = state.level < item.minLevel;
+                        const canAfford1 = state.cash >= item.buyPrice && backpackUsed < backpackCap;
+                        const canAfford5 = state.cash >= item.buyPrice * 5 && backpackUsed + 5 <= backpackCap;
+                        const durMin = Math.round(cfg.baseGrowSec / 60);
+                        const fruitValStr = cfg.fruitUnitPrice.toLocaleString('de-DE', {
+                          minimumFractionDigits: Number.isInteger(cfg.fruitUnitPrice) ? 0 : 2,
+                          maximumFractionDigits: 2,
+                        });
+                        return (
+                          <div
+                            key={itemId}
+                            className="flex flex-col gap-2.5 rounded-lg border border-zinc-800 bg-zinc-900 p-3 sm:flex-row sm:items-center sm:justify-between"
+                          >
+                            <div className="flex min-w-0 items-start gap-2.5">
+                              <div
+                                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/15 shadow-inner"
+                                style={{ backgroundColor: `${cfg.color}28`, color: cfg.color }}
+                              >
+                                {cfg.baseGrowSec === 900 ? (
+                                  <Sparkles className="h-5 w-5" />
+                                ) : (
+                                  <Sprout className="h-5 w-5" />
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-bold text-white">{item.name}</span>
+                                  <span
+                                    className="rounded border px-1.5 py-0.5 text-[10px] font-bold"
+                                    style={{ borderColor: `${cfg.color}80`, color: cfg.color }}
+                                  >
+                                    {cfg.rarity}
+                                  </span>
+                                  {locked && (
+                                    <span className="text-[11px] font-semibold text-amber-400">
+                                      Ab Level {item.minLevel}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-zinc-300">
+                                  Pflanze: <strong>{cfg.plantSpecies}</strong> · Frucht:{' '}
+                                  <strong className="text-emerald-300">{cfg.fruitName}</strong> (${fruitValStr}/Stk. = 25%)
+                                </div>
+                                <div className="flex flex-wrap items-center gap-3 text-[11px] text-zinc-400">
+                                  <span className="flex items-center gap-1 font-semibold text-amber-300">
+                                    <Clock className="h-3 w-3" />
+                                    Exakt {durMin} Min.
+                                  </span>
+                                  <span>Ertrag: {cfg.baseYieldQty} Früchte</span>
+                                  <span className="font-mono-num font-bold text-emerald-400">
+                                    ${item.buyPrice} / Samen
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                disabled={locked || !canAfford1}
+                                onClick={() => onBuyWholesale(itemId, 1, 0, supplier.id)}
+                                className="min-h-[38px] rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-bold text-white hover:bg-zinc-700 disabled:opacity-40"
+                              >
+                                +1
+                              </button>
+                              <button
+                                disabled={locked || !canAfford5}
+                                onClick={() => onBuyWholesale(itemId, 5, 0, supplier.id)}
+                                className="min-h-[38px] rounded bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-40"
+                              >
+                                +5
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {supplierSupplyIds.map((itemId) => {
+                        const item = ITEMS[itemId];
+                        if (!item) return null;
+                        const locked = state.level < item.minLevel;
+                        const canAfford1 = state.cash >= item.buyPrice && backpackUsed < backpackCap;
+                        const canAfford5 = state.cash >= item.buyPrice * 5 && backpackUsed + 5 <= backpackCap;
+                        return (
+                          <div
+                            key={itemId}
+                            className="flex items-center justify-between gap-3 rounded border border-zinc-800 bg-zinc-900 p-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-semibold text-zinc-100">{item.name}</span>
+                                {locked && (
+                                  <span className="text-xs text-amber-400">Ab Level {item.minLevel}</span>
+                                )}
+                              </div>
+                              <p className="text-xs text-zinc-400">{item.description}</p>
+                              <div className="font-mono-num mt-1 text-xs text-emerald-400">
+                                ${item.buyPrice} / Stück
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                disabled={locked || !canAfford1}
+                                onClick={() => onBuyWholesale(itemId, 1, 0, supplier.id)}
+                                className="min-h-[38px] rounded border border-zinc-700 bg-zinc-800 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-700 disabled:opacity-40"
+                              >
+                                +1
+                              </button>
+                              <button
+                                disabled={locked || !canAfford5}
+                                onClick={() => onBuyWholesale(itemId, 5, 0, supplier.id)}
+                                className="min-h-[38px] rounded bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-40"
+                              >
+                                +5
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </>
               )}
             </div>

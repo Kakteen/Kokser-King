@@ -41,9 +41,24 @@ import {
   HOUSE_BY_ID,
   SEED_GROW_CONFIG,
   clampInsideHouse,
+  computePlantGrowthStatus,
   createInitialPlayerHouses,
+  formatGrowthRemaining,
+  isIllegalDealerSeed,
+  isSoilItem,
+  validateFurniturePlacement,
 } from '../src/game/housesData.ts';
 import { SHOP_BY_ID } from '../src/game/shopsData.ts';
+import {
+  LOCKED_VEHICLE_MESSAGE,
+  VEHICLE_CATALOG_BY_ID,
+  calculateResalePrice,
+  findAvailableSpawnPad,
+  formatLicensePlate,
+  generateKeyCode,
+  isValidPaintHex,
+  isVehicleAccessAllowed,
+} from '../src/game/vehiclesData.ts';
 import type { DistrictId, GameState, PlacedFurnitureItem, PlayerHouseState, TerritoryControlState } from '../src/game/types.ts';
 import type {
   ChatMessageEntry,
@@ -58,15 +73,25 @@ import type {
   WorldVehicleState,
 } from '../src/game/multiplayerTypes.ts';
 import {
+  buildSpawnedWorldVehicles,
+  createOwnedVehicle,
   db,
+  deleteOwnedVehicle,
   getMemberRole,
+  getOwnedVehicleById,
+  getUserById,
+  grantVehiclePermission,
   insertWorldChat,
+  listWorldOwnedVehicles,
   loadOrCreatePlayerWorldState,
   loadSharedWorldState,
   loadWorldHouses,
   mergePlayerHouses,
+  pruneExpiredVehiclePermissions,
+  revokeVehiclePermission,
   savePlayerWorldState,
   saveSharedWorldState,
+  updateOwnedVehicle,
 } from './db.ts';
 
 export type { WorldActionPayload };
@@ -92,6 +117,7 @@ export interface ActiveWorldRoom {
   players: Map<string, PlayerWorldState>;
   movingFlags: Map<string, boolean>;
   pendingTrades: Map<string, TradeOfferPayload>;
+  processedPurchaseRequestIds: Set<string>;
   tickCounter: number;
 }
 
@@ -306,6 +332,7 @@ export class WorldEngine {
       players: new Map(),
       movingFlags: new Map(),
       pendingTrades: new Map(),
+      processedPurchaseRequestIds: new Set(),
       tickCounter: 0,
     };
     this.rooms.set(worldId, room);
@@ -327,9 +354,11 @@ export class WorldEngine {
     player.avatarColor = user.avatarColor;
     player.houseSession = null;
     player.houses = mergePlayerHouses(player.houses);
+    player.ownedVehicles = listWorldOwnedVehicles(worldId, user.id);
     room.players.set(user.id, player);
     room.movingFlags.set(user.id, false);
     room.shared.worldHouses = loadWorldHouses(worldId);
+    this.refreshRoomVehicles(room);
 
     return { room, player };
   }
@@ -435,20 +464,67 @@ export class WorldEngine {
     return list;
   }
 
-  enterVehicle(worldId: string, userId: string, vehicleId: string): WorldVehicleState | null {
+  private refreshRoomVehicles(room: ActiveWorldRoom): void {
+    const liveDrivers = new Map<
+      string,
+      { driverUserId: string | null; driverName: string | null; x?: number; z?: number; yaw?: number }
+    >();
+    for (const v of room.shared.vehicles) {
+      liveDrivers.set(v.id, {
+        driverUserId: v.driverUserId,
+        driverName: v.driverName,
+        x: v.x,
+        z: v.z,
+        yaw: v.yaw,
+      });
+    }
+    room.shared.vehicles = buildSpawnedWorldVehicles(room.worldId, liveDrivers);
+  }
+
+  private syncPlayerOwnedVehicles(room: ActiveWorldRoom, userId: string): void {
+    const p = room.players.get(userId);
+    if (!p) return;
+    p.ownedVehicles = listWorldOwnedVehicles(room.worldId, userId);
+  }
+
+  enterVehicle(
+    worldId: string,
+    userId: string,
+    vehicleId: string
+  ): { ok: true; vehicle: WorldVehicleState } | { ok: false; error: string } {
     const room = this.rooms.get(worldId);
     const player = room?.players.get(userId);
-    if (!room || !player) return null;
+    if (!room || !player) {
+      return { ok: false, error: 'Spieler nicht in der Welt aktiv.' };
+    }
     if (player.role === 'besucher') {
-      this.callbacks.emitToastToUser(worldId, userId, 'Besucher können keine Syndikats-Fahrzeuge steuern.', 'warn');
-      return null;
+      const msg = 'Besucher können keine Fahrzeuge steuern.';
+      this.callbacks.emitToastToUser(worldId, userId, msg, 'warn');
+      return { ok: false, error: msg };
     }
 
+    // Re-read authoritative DB record & prune expired permissions before allowing entry
+    const dbVeh = getOwnedVehicleById(worldId, vehicleId);
+    if (!dbVeh || !dbVeh.isSpawned) {
+      this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+      return { ok: false, error: LOCKED_VEHICLE_MESSAGE };
+    }
+
+    if (!isVehicleAccessAllowed(dbVeh, userId, Date.now())) {
+      this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+      return { ok: false, error: LOCKED_VEHICLE_MESSAGE };
+    }
+
+    this.refreshRoomVehicles(room);
     const veh = room.shared.vehicles.find((v) => v.id === vehicleId);
-    if (!veh) return null;
+    if (!veh) {
+      this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+      return { ok: false, error: LOCKED_VEHICLE_MESSAGE };
+    }
     if (veh.driverUserId && veh.driverUserId !== userId) {
-      this.callbacks.emitToastToUser(worldId, userId, `Fahrzeug wird bereits von ${veh.driverName} gesteuert.`, 'warn');
-      return null;
+      const msg = `Fahrzeug wird bereits von ${veh.driverName} gesteuert.`;
+      this.callbacks.emitToastToUser(worldId, userId, msg, 'warn');
+      return { ok: false, error: msg };
     }
 
     // Leave any current vehicle first
@@ -468,7 +544,7 @@ export class WorldEngine {
 
     this.callbacks.emitPlayerSync(worldId, userId, player);
     this.callbacks.emitWorldSnapshot(worldId, room.shared, room.players);
-    return veh;
+    return { ok: true, vehicle: veh };
   }
 
   exitVehicle(worldId: string, userId: string, dropX?: number, dropZ?: number): void {
@@ -480,6 +556,7 @@ export class WorldEngine {
     if (veh && veh.driverUserId === userId) {
       veh.driverUserId = null;
       veh.driverName = null;
+      updateOwnedVehicle(worldId, veh.id, { posX: veh.x, posZ: veh.z, yaw: veh.yaw });
       if (typeof dropX === 'number' && typeof dropZ === 'number') {
         player.x = dropX;
         player.z = dropZ;
@@ -500,12 +577,22 @@ export class WorldEngine {
     x: number,
     z: number,
     yaw: number
-  ): void {
+  ): boolean {
     const room = this.rooms.get(worldId);
     const player = room?.players.get(userId);
-    if (!room || !player || player.vehicleId !== vehicleId) return;
+    if (!room || !player || player.vehicleId !== vehicleId) return false;
     const veh = room.shared.vehicles.find((v) => v.id === vehicleId);
-    if (!veh || veh.driverUserId !== userId) return;
+    if (!veh || veh.driverUserId !== userId) return false;
+
+    // Continuously verify ownership / non-expired key permission server-side
+    const dbVeh = getOwnedVehicleById(worldId, vehicleId);
+    if (!dbVeh || !dbVeh.isSpawned || !isVehicleAccessAllowed(dbVeh, userId, Date.now())) {
+      this.exitVehicle(worldId, userId);
+      this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+      return false;
+    }
+
+    if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw)) return false;
 
     const vBound = WORLD_HALF_SIZE - 4;
     veh.x = Math.max(-vBound, Math.min(vBound, x));
@@ -524,6 +611,7 @@ export class WorldEngine {
         this.callbacks.emitPlayerSync(worldId, userId, player);
       }
     }
+    return true;
   }
 
   proposeTrade(
@@ -669,6 +757,7 @@ export class WorldEngine {
       'place_furniture',
       'move_furniture',
       'remove_furniture',
+      'fill_pot_soil',
       'plant_house_pot',
       'harvest_house_pot',
       'set_house_visit_permission',
@@ -758,17 +847,46 @@ export class WorldEngine {
       }
 
       case 'buy_wholesale': {
-        if (action.supplierId) {
+        const item = ITEMS[action.itemId];
+        const qty = Math.max(1, Math.floor(action.qty));
+        const surcharge = Math.max(0, action.surcharge);
+        if (!item || item.buyPrice <= 0) return;
+
+        // Fertige verkaufbare Früchte/Produkte dürfen NIEMALS direkt gekauft werden
+        if (item.category === 'product') {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            'Verkaufbare Ware kann nur durch eigenes Anpflanzen und Ernten gewonnen werden.',
+            'warn'
+          );
+          return;
+        }
+
+        // Samen sind AUSSCHLIESSLICH direkt beim illegalen Händler vor Ort erhältlich
+        if (isIllegalDealerSeed(item.id)) {
+          const sup = action.supplierId ? SUPPLIERS.find((s) => s.id === action.supplierId) : undefined;
+          if (!sup || surcharge > 0 || !sup.itemIds.includes(item.id)) {
+            this.callbacks.emitToastToUser(
+              worldId,
+              userId,
+              'Samen sind ausschließlich direkt beim illegalen Händler erhältlich.',
+              'warn'
+            );
+            return;
+          }
+          if (!isDistrictBusinessUnlocked(gs, sup.district)) {
+            this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(sup.district), 'warn');
+            return;
+          }
+        } else if (action.supplierId) {
           const sup = SUPPLIERS.find((s) => s.id === action.supplierId);
           if (sup && !isDistrictBusinessUnlocked(gs, sup.district)) {
             this.callbacks.emitToastToUser(worldId, userId, getDistrictNoInfluenceMessage(sup.district), 'warn');
             return;
           }
         }
-        const item = ITEMS[action.itemId];
-        const qty = Math.max(1, Math.floor(action.qty));
-        const surcharge = Math.max(0, action.surcharge);
-        if (!item) return;
+
         const unitCost = Math.round(item.buyPrice * (1 + surcharge));
         const totalCost = unitCost * qty;
         if (gs.cash < totalCost) {
@@ -1384,39 +1502,82 @@ export class WorldEngine {
           this.callbacks.emitToastToUser(worldId, userId, `Möbel-Limit (${houseDef.maxFurniture}) erreicht.`, 'warn');
           return;
         }
-        if (gs.bank + gs.cash < itemDef.price) {
-          this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Geld ($${itemDef.price} benötigt).`, 'warn');
+        const safeRotY = Number.isFinite(action.rotY) ? action.rotY : 0;
+        const floor = Math.max(0, Math.min(houseDef.floors - 1, Math.round(action.floor)));
+        const check = validateFurniturePlacement(
+          houseDef,
+          ph.furniture,
+          itemDef.id,
+          action.x,
+          action.z,
+          safeRotY,
+          floor
+        );
+        if (!check.valid) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            `Platzierung nicht möglich: ${check.reason ?? 'Ungültige Stelle.'}`,
+            'warn'
+          );
           return;
         }
+
         let nextBank = gs.bank;
         let nextCash = gs.cash;
-        let rem = itemDef.price;
-        if (nextBank >= rem) nextBank -= rem;
-        else {
-          rem -= nextBank;
-          nextBank = 0;
-          nextCash = Math.max(0, nextCash - rem);
+        let nextGs = gs;
+        const hasInBackpack = (gs.backpack[itemDef.id] ?? 0) > 0;
+        const useInventory = Boolean(action.fromInventory || (itemDef.isPot && hasInBackpack));
+
+        if (useInventory) {
+          if (!hasInBackpack) {
+            this.callbacks.emitToastToUser(worldId, userId, 'Dieser Blumentopf ist nicht in deinem Rucksack.', 'warn');
+            return;
+          }
+          nextGs = removeItemFromBackpack(gs, itemDef.id, 1);
+          nextBank = nextGs.bank;
+          nextCash = nextGs.cash;
+        } else {
+          if (gs.bank + gs.cash < itemDef.price) {
+            this.callbacks.emitToastToUser(worldId, userId, `Nicht genug Geld ($${itemDef.price} benötigt).`, 'warn');
+            return;
+          }
+          let rem = itemDef.price;
+          if (nextBank >= rem) nextBank -= rem;
+          else {
+            rem -= nextBank;
+            nextBank = 0;
+            nextCash = Math.max(0, nextCash - rem);
+          }
         }
-        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.45);
-        const floor = Math.max(0, Math.min(houseDef.floors - 1, Math.round(action.floor)));
+
+        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.22);
         const placed: PlacedFurnitureItem = {
           instanceId: `furn_${crypto.randomUUID()}`,
           itemId: itemDef.id,
           x: clamped.x,
           y: floor * houseDef.floorHeight,
           z: clamped.z,
-          rotY: Number.isFinite(action.rotY) ? action.rotY : 0,
+          rotY: safeRotY,
           floor,
         };
         houses[houseDef.id] = {
           ...ph,
           furniture: [...ph.furniture, placed],
         };
-        gs = { ...gs, bank: nextBank, cash: nextCash, houses };
+        gs = { ...nextGs, bank: nextBank, cash: nextCash, houses };
         player.houses = gs.houses;
+        player.backpack = gs.backpack;
         savePlayerWorldState(worldId, player);
         room.shared.worldHouses = loadWorldHouses(worldId);
-        this.callbacks.emitToastToUser(worldId, userId, `${itemDef.name} platziert (-$${itemDef.price}).`, 'success');
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          useInventory
+            ? `${itemDef.name} aus dem Rucksack platziert.`
+            : `${itemDef.name} platziert (-$${itemDef.price}).`,
+          'success'
+        );
         sharedDirty = true;
         playerDirty = true;
         break;
@@ -1428,22 +1589,41 @@ export class WorldEngine {
         const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
         const ph = houses[houseDef.id];
         if (!ph?.owned) return;
-        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.45);
+        const existing = ph.furniture.find((f) => f.instanceId === action.instanceId);
+        if (!existing) return;
+        const safeRotY = Number.isFinite(action.rotY) ? action.rotY : existing.rotY;
         const floor = Math.max(0, Math.min(houseDef.floors - 1, Math.round(action.floor)));
-        let found = false;
+        const check = validateFurniturePlacement(
+          houseDef,
+          ph.furniture,
+          existing.itemId,
+          action.x,
+          action.z,
+          safeRotY,
+          floor,
+          existing.instanceId
+        );
+        if (!check.valid) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            `Verschieben nicht möglich: ${check.reason ?? 'Ungültige Stelle.'}`,
+            'warn'
+          );
+          return;
+        }
+        const clamped = clampInsideHouse(houseDef, action.x, action.z, 0.22);
         const nextFurn = ph.furniture.map((f) => {
           if (f.instanceId !== action.instanceId) return f;
-          found = true;
           return {
             ...f,
             x: clamped.x,
             y: floor * houseDef.floorHeight,
             z: clamped.z,
-            rotY: Number.isFinite(action.rotY) ? action.rotY : f.rotY,
+            rotY: safeRotY,
             floor,
           };
         });
-        if (!found) return;
         houses[houseDef.id] = { ...ph, furniture: nextFurn };
         gs = { ...gs, houses };
         player.houses = gs.houses;
@@ -1463,16 +1643,76 @@ export class WorldEngine {
         const target = ph.furniture.find((f) => f.instanceId === action.instanceId);
         if (!target) return;
         const def = FURNITURE_CATALOG[target.itemId];
-        const refund = def ? Math.round(def.price * 0.5) : 0;
         houses[houseDef.id] = {
           ...ph,
           furniture: ph.furniture.filter((f) => f.instanceId !== action.instanceId),
         };
-        gs = { ...gs, bank: gs.bank + refund, houses };
+        if (action.pickupToInventory && def?.isPot) {
+          const addRes = addItemToBackpack(gs, def.id, 1);
+          if (addRes.added <= 0) {
+            this.callbacks.emitToastToUser(worldId, userId, 'Rucksack ist voll!', 'warn');
+            return;
+          }
+          gs = { ...addRes.next, houses };
+          player.backpack = gs.backpack;
+          this.callbacks.emitToastToUser(worldId, userId, `${def.name} wieder in den Rucksack aufgenommen.`, 'info');
+        } else {
+          const refund = def ? Math.round(def.price * 0.5) : 0;
+          gs = { ...gs, bank: gs.bank + refund, houses };
+          this.callbacks.emitToastToUser(worldId, userId, `Möbelstück entfernt (+$${refund} Rückerstattung).`, 'info');
+        }
         player.houses = gs.houses;
         savePlayerWorldState(worldId, player);
         room.shared.worldHouses = loadWorldHouses(worldId);
-        this.callbacks.emitToastToUser(worldId, userId, `Möbelstück entfernt (+$${refund} Rückerstattung).`, 'info');
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'fill_pot_soil': {
+        if (action.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Nur der Hausbesitzer kann eigene Töpfe befüllen.', 'warn');
+          return;
+        }
+        const houseDef = HOUSE_BY_ID[action.houseId];
+        if (!houseDef || !isSoilItem(action.soilItemId)) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Ungültige Erde aus dem Gartenshop.', 'warn');
+          return;
+        }
+        if ((gs.backpack[action.soilItemId] ?? 0) < 1) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Keine passende Erde im Rucksack.', 'warn');
+          return;
+        }
+        const houses = { ...(gs.houses ?? createInitialPlayerHouses()) };
+        const ph = houses[houseDef.id];
+        if (!ph?.owned) return;
+        const pot = ph.furniture.find((f) => f.instanceId === action.instanceId);
+        const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
+        if (!pot || !potDef?.isPot) return;
+        if (pot.soilItemId) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Dieser Blumentopf ist bereits mit Erde gefüllt.', 'info');
+          return;
+        }
+        gs = removeItemFromBackpack(gs, action.soilItemId, 1);
+        houses[houseDef.id] = {
+          ...ph,
+          furniture: ph.furniture.map((f) =>
+            f.instanceId === pot.instanceId
+              ? { ...f, soilItemId: action.soilItemId, soilFilledAt: Date.now() }
+              : f
+          ),
+        };
+        gs = { ...gs, houses };
+        player.backpack = gs.backpack;
+        player.houses = gs.houses;
+        savePlayerWorldState(worldId, player);
+        room.shared.worldHouses = loadWorldHouses(worldId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${ITEMS[action.soilItemId]?.name ?? 'Erde'} in ${potDef.name} eingefüllt!`,
+          'success'
+        );
         sharedDirty = true;
         playerDirty = true;
         break;
@@ -1485,7 +1725,15 @@ export class WorldEngine {
         }
         const houseDef = HOUSE_BY_ID[action.houseId];
         const seedCfg = SEED_GROW_CONFIG[action.seedId];
-        if (!houseDef || !seedCfg) return;
+        if (!houseDef || !seedCfg) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            'Nur gültige Samen vom illegalen Händler dürfen eingepflanzt werden.',
+            'warn'
+          );
+          return;
+        }
         if ((gs.backpack[action.seedId] ?? 0) < 1) {
           this.callbacks.emitToastToUser(worldId, userId, 'Kein passender Samen im Rucksack.', 'warn');
           return;
@@ -1496,12 +1744,22 @@ export class WorldEngine {
         const pot = ph.furniture.find((f) => f.instanceId === action.instanceId);
         const potDef = pot ? FURNITURE_CATALOG[pot.itemId] : undefined;
         if (!pot || !potDef?.isPot) return;
+        if (!pot.soilItemId) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            'Fülle zuerst Erde aus dem Gartenshop in diesen Blumentopf.',
+            'warn'
+          );
+          return;
+        }
         if (pot.plant) {
           this.callbacks.emitToastToUser(worldId, userId, 'In diesem Topf wächst bereits eine Pflanze.', 'warn');
           return;
         }
         gs = removeItemFromBackpack(gs, action.seedId, 1);
-        const growDurationSec = Math.max(8, Math.round(seedCfg.baseGrowSec / (potDef.potSpeedMultiplier ?? 1)));
+        // Feste, unveränderliche Wachstumsdauer anhand der Sorte: 600s (10 Min.) oder 900s (15 Min.)
+        const growDurationSec = seedCfg.baseGrowSec;
         const yieldQty = seedCfg.baseYieldQty + (potDef.potYieldBonus ?? 0);
         houses[houseDef.id] = {
           ...ph,
@@ -1510,10 +1768,10 @@ export class WorldEngine {
               ? {
                   ...f,
                   plant: {
-                    seedId: action.seedId,
+                    seedId: seedCfg.seedId,
                     plantedAt: Date.now(),
                     growDurationSec,
-                    yieldItemId: seedCfg.yieldItemId,
+                    yieldItemId: seedCfg.fruitItemId,
                     yieldQty,
                   },
                 }
@@ -1521,13 +1779,14 @@ export class WorldEngine {
           ),
         };
         gs = { ...gs, houses };
+        player.backpack = gs.backpack;
         player.houses = gs.houses;
         savePlayerWorldState(worldId, player);
         room.shared.worldHouses = loadWorldHouses(worldId);
         this.callbacks.emitToastToUser(
           worldId,
           userId,
-          `${ITEMS[action.seedId]?.name ?? 'Samen'} gepflanzt (${growDurationSec}s bis Ernte)!`,
+          `${seedCfg.plantName} eingepflanzt (${growDurationSec === 900 ? '15 Min.' : '10 Min.'} bis zur Ernte)!`,
           'success'
         );
         sharedDirty = true;
@@ -1546,38 +1805,67 @@ export class WorldEngine {
         const ph = houses[houseDef.id];
         if (!ph?.owned) return;
         const pot = ph.furniture.find((f) => f.instanceId === action.instanceId);
-        if (!pot?.plant) return;
-        const elapsed = (Date.now() - pot.plant.plantedAt) / 1000;
-        if (elapsed < pot.plant.growDurationSec) {
+        if (!pot?.plant || pot.plant.harvestedAt) return;
+
+        // Serverseitige Prüfung der exakten Sorten-Wachstumsdauer anhand des Zeitstempels
+        const growth = computePlantGrowthStatus(pot.plant, Date.now());
+        if (!growth.ready) {
           this.callbacks.emitToastToUser(
             worldId,
             userId,
-            `Pflanze benötigt noch ${Math.ceil(pot.plant.growDurationSec - elapsed)}s.`,
-            'info'
+            `Noch nicht ausgewachsen (${growth.pct}% · ${formatGrowthRemaining(growth.remainingSec)} verbleibend).`,
+            'warn'
           );
           return;
         }
-        const addRes = addItemToBackpack(gs, pot.plant.yieldItemId, pot.plant.yieldQty);
-        if (addRes.added <= 0) {
-          this.callbacks.emitToastToUser(worldId, userId, 'Rucksack ist voll!', 'warn');
+
+        const fruitItemId = growth.seedCfg?.fruitItemId ?? pot.plant.yieldItemId;
+        const potDef = FURNITURE_CATALOG[pot.itemId];
+        const expectedYieldQty = Math.max(
+          1,
+          Math.min(12, pot.plant.yieldQty || (growth.seedCfg?.baseYieldQty ?? 5) + (potDef?.potYieldBonus ?? 0))
+        );
+
+        const addRes = addItemToBackpack(gs, fruitItemId, expectedYieldQty);
+        if (addRes.added < expectedYieldQty) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            `Nicht genug Platz im Rucksack (${expectedYieldQty} freie Plätze benötigt).`,
+            'warn'
+          );
           return;
         }
-        const harvestedName = ITEMS[pot.plant.yieldItemId]?.name ?? pot.plant.yieldItemId;
+
+        const harvestedName = ITEMS[fruitItemId]?.name ?? fruitItemId;
+        const nowTs = Date.now();
         gs = addRes.next;
         houses[houseDef.id] = {
           ...ph,
           furniture: ph.furniture.map((f) =>
-            f.instanceId === pot.instanceId ? { ...f, plant: undefined } : f
+            f.instanceId === pot.instanceId
+              ? {
+                  ...f,
+                  plant: undefined,
+                  lastHarvest: {
+                    seedId: pot.plant!.seedId,
+                    fruitItemId,
+                    qty: addRes.added,
+                    harvestedAt: nowTs,
+                  },
+                }
+              : f
           ),
         };
-        gs = awardXp({ ...gs, houses }, 25).next;
+        gs = awardXp({ ...gs, houses }, 35).next;
+        player.backpack = gs.backpack;
         player.houses = gs.houses;
         savePlayerWorldState(worldId, player);
         room.shared.worldHouses = loadWorldHouses(worldId);
         this.callbacks.emitToastToUser(
           worldId,
           userId,
-          `Ernte: +${addRes.added}x ${harvestedName} (+25 XP)!`,
+          `Ernte: +${addRes.added}x ${harvestedName} (+35 XP)! Topf bleibt erhalten.`,
           'success'
         );
         sharedDirty = true;
@@ -1710,6 +1998,21 @@ export class WorldEngine {
         const shop = SHOP_BY_ID[action.shopId];
         const itemDef = shop?.items.find((i) => i.id === action.itemId);
         if (!shop || !itemDef) return;
+        const resolveInventoryId = itemDef.seedId || itemDef.furnitureItemId || itemDef.id;
+        // Samen und verkaufbare Früchte sind in normalen Shops strengstens gesperrt!
+        if (
+          itemDef.isSeed ||
+          isIllegalDealerSeed(resolveInventoryId) ||
+          ITEMS[resolveInventoryId]?.category === 'product'
+        ) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            'Samen sind nur beim illegalen Händler erhältlich. Fertige Früchte müssen selbst angebaut werden.',
+            'warn'
+          );
+          return;
+        }
         const qty = Math.max(1, Math.min(99, Math.round(action.quantity || 1)));
         const totalCost = itemDef.price * qty;
         const totalFunds = gs.bank + gs.cash;
@@ -1727,7 +2030,6 @@ export class WorldEngine {
           nextCash = Math.max(0, nextCash - rem);
         }
 
-        const resolveInventoryId = itemDef.seedId || itemDef.furnitureItemId || itemDef.id;
         const backpack = { ...gs.backpack };
         backpack[resolveInventoryId] = (backpack[resolveInventoryId] || 0) + qty;
 
@@ -1747,6 +2049,286 @@ export class WorldEngine {
           `Kauf erfolgreich: ${qty}x ${itemDef.name} (-$${totalCost.toLocaleString('de-DE')})!`,
           'success'
         );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'buy_vehicle': {
+        const catalogItem = VEHICLE_CATALOG_BY_ID[action.catalogId];
+        if (!catalogItem) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Unbekanntes Fahrzeugmodell.', 'warn');
+          return;
+        }
+        // Idempotency protection against duplicate rapid purchases
+        const reqKey = action.requestId ? `${userId}:${String(action.requestId).slice(0, 64)}` : '';
+        if (reqKey && room.processedPurchaseRequestIds.has(reqKey)) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Dieser Kauf wurde bereits verarbeitet.', 'info');
+          return;
+        }
+        const chosenColor = isValidPaintHex(catalogItem.id, String(action.color ?? ''))
+          ? String(action.color)
+          : catalogItem.defaultColor;
+
+        const price = catalogItem.price; // Always authoritative server-side price!
+        const totalFunds = gs.bank + gs.cash;
+        if (totalFunds < price) {
+          this.callbacks.emitToastToUser(
+            worldId,
+            userId,
+            `Nicht genug Geld ($${price.toLocaleString('de-DE')} benötigt).`,
+            'warn'
+          );
+          return;
+        }
+
+        let nextBank = gs.bank;
+        let nextCash = gs.cash;
+        let rem = price;
+        if (nextBank >= rem) nextBank -= rem;
+        else {
+          rem -= nextBank;
+          nextBank = 0;
+          nextCash = Math.max(0, nextCash - rem);
+        }
+
+        if (reqKey) {
+          room.processedPurchaseRequestIds.add(reqKey);
+          if (room.processedPurchaseRequestIds.size > 500) {
+            const first = room.processedPurchaseRequestIds.values().next().value;
+            if (first) room.processedPurchaseRequestIds.delete(first);
+          }
+        }
+
+        const vehId = `veh_${crypto.randomUUID()}`;
+        const pad = findAvailableSpawnPad(room.shared.vehicles);
+        const plate = formatLicensePlate(vehId);
+        const keyCode = generateKeyCode(vehId);
+
+        createOwnedVehicle(worldId, {
+          id: vehId,
+          catalogId: catalogItem.id,
+          name: catalogItem.name,
+          model: catalogItem.model,
+          ownerUserId: userId,
+          ownerName: player.displayName,
+          color: chosenColor,
+          condition: 100,
+          plate,
+          keyCode,
+          isSpawned: true,
+          posX: pad.x,
+          posZ: pad.z,
+          yaw: pad.yaw,
+          purchasedAt: Date.now(),
+        });
+
+        gs = awardXp({ ...gs, bank: nextBank, cash: nextCash }, 60).next;
+        this.refreshRoomVehicles(room);
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${catalogItem.name} gekauft! Kennzeichen ${plate} · Schlüssel ${keyCode} erhalten.`,
+          'success'
+        );
+        this.callbacks.emitToastToRoom(
+          worldId,
+          `${player.displayName} hat im Apex Autohaus einen „${catalogItem.name}“ erworben!`,
+          'info'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'spawn_vehicle': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        const pad = findAvailableSpawnPad(room.shared.vehicles.filter((v) => v.id !== dbVeh.id));
+        const spawnX =
+          typeof action.x === 'number' && Number.isFinite(action.x)
+            ? Math.max(-(WORLD_HALF_SIZE - 8), Math.min(WORLD_HALF_SIZE - 8, action.x))
+            : pad.x;
+        const spawnZ =
+          typeof action.z === 'number' && Number.isFinite(action.z)
+            ? Math.max(-(WORLD_HALF_SIZE - 8), Math.min(WORLD_HALF_SIZE - 8, action.z))
+            : pad.z;
+        const spawnYaw =
+          typeof action.yaw === 'number' && Number.isFinite(action.yaw) ? action.yaw : pad.yaw;
+
+        updateOwnedVehicle(worldId, dbVeh.id, {
+          isSpawned: true,
+          posX: spawnX,
+          posZ: spawnZ,
+          yaw: spawnYaw,
+        });
+        this.refreshRoomVehicles(room);
+        const live = room.shared.vehicles.find((v) => v.id === dbVeh.id);
+        if (live) {
+          live.x = spawnX;
+          live.z = spawnZ;
+          live.yaw = spawnYaw;
+        }
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${dbVeh.name} (${dbVeh.plate}) wurde ausgeliefert und bereitgestellt!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'store_vehicle': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        const live = room.shared.vehicles.find((v) => v.id === dbVeh.id);
+        if (live?.driverUserId) {
+          this.exitVehicle(worldId, live.driverUserId);
+        }
+        updateOwnedVehicle(worldId, dbVeh.id, { isSpawned: false });
+        room.shared.vehicles = room.shared.vehicles.filter((v) => v.id !== dbVeh.id);
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${dbVeh.name} wurde sicher in deiner Garage eingelagert.`,
+          'info'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'paint_vehicle': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        if (!isValidPaintHex(dbVeh.catalogId, String(action.color ?? ''))) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Diese Lackierung ist für dieses Modell nicht verfügbar.', 'warn');
+          return;
+        }
+        const newColor = String(action.color);
+        updateOwnedVehicle(worldId, dbVeh.id, { color: newColor });
+        const live = room.shared.vehicles.find((v) => v.id === dbVeh.id);
+        if (live) live.color = newColor;
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(worldId, userId, `Lackierung von ${dbVeh.name} geändert!`, 'success');
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'sell_vehicle': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        const live = room.shared.vehicles.find((v) => v.id === dbVeh.id);
+        if (live?.driverUserId) {
+          const prevDriver = live.driverUserId;
+          this.exitVehicle(worldId, prevDriver);
+          if (prevDriver !== userId) {
+            this.callbacks.emitToastToUser(worldId, prevDriver, 'Dieses Fahrzeug wurde vom Besitzer verkauft.', 'warn');
+          }
+        }
+        const payout = calculateResalePrice(dbVeh.catalogId, dbVeh.condition);
+        deleteOwnedVehicle(worldId, dbVeh.id);
+        room.shared.vehicles = room.shared.vehicles.filter((v) => v.id !== dbVeh.id);
+        gs = { ...gs, bank: gs.bank + payout };
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `${dbVeh.name} verkauft (+$${payout.toLocaleString('de-DE')} auf dein Konto).`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'grant_vehicle_key': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        const granteeId = String(action.granteeUserId ?? '');
+        if (!granteeId || granteeId === userId) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Bitte einen anderen Spieler auswählen.', 'warn');
+          return;
+        }
+        const targetUser = getUserById(granteeId);
+        if (!targetUser) {
+          this.callbacks.emitToastToUser(worldId, userId, 'Spieler nicht gefunden.', 'warn');
+          return;
+        }
+        const durationMs =
+          action.durationMs === null
+            ? null
+            : Math.max(60_000, Math.min(30 * 24 * 60 * 60 * 1000, Number(action.durationMs)));
+        grantVehiclePermission(worldId, dbVeh.id, userId, granteeId, durationMs);
+        this.refreshRoomVehicles(room);
+        this.syncPlayerOwnedVehicles(room, userId);
+        const durLabel =
+          durationMs === null
+            ? 'dauerhaft'
+            : durationMs >= 86_400_000
+              ? `${Math.round(durationMs / 86_400_000)} Tag(e)`
+              : durationMs >= 3_600_000
+                ? `${Math.round(durationMs / 3_600_000)} Std.`
+                : `${Math.round(durationMs / 60_000)} Min.`;
+        this.callbacks.emitToastToUser(
+          worldId,
+          userId,
+          `Fahrberechtigung für ${dbVeh.name} an ${targetUser.displayName} (${durLabel}) vergeben.`,
+          'success'
+        );
+        this.callbacks.emitToastToUser(
+          worldId,
+          granteeId,
+          `${player.displayName} hat dir einen Schlüssel für „${dbVeh.name}“ (${durLabel}) gegeben!`,
+          'success'
+        );
+        sharedDirty = true;
+        playerDirty = true;
+        break;
+      }
+
+      case 'revoke_vehicle_key': {
+        const dbVeh = getOwnedVehicleById(worldId, String(action.vehicleId ?? ''));
+        if (!dbVeh || dbVeh.ownerUserId !== userId) {
+          this.callbacks.emitToastToUser(worldId, userId, LOCKED_VEHICLE_MESSAGE, 'warn');
+          return;
+        }
+        const granteeId = String(action.granteeUserId ?? '');
+        revokeVehiclePermission(worldId, dbVeh.id, granteeId);
+        const live = room.shared.vehicles.find((v) => v.id === dbVeh.id);
+        if (live?.driverUserId === granteeId) {
+          this.exitVehicle(worldId, granteeId);
+          this.callbacks.emitToastToUser(
+            worldId,
+            granteeId,
+            `Deine Fahrberechtigung für „${dbVeh.name}“ wurde widerrufen.`,
+            'warn'
+          );
+        }
+        this.refreshRoomVehicles(room);
+        this.syncPlayerOwnedVehicles(room, userId);
+        this.callbacks.emitToastToUser(worldId, userId, 'Fahrberechtigung erfolgreich widerrufen.', 'info');
         sharedDirty = true;
         playerDirty = true;
         break;
@@ -1975,6 +2557,29 @@ export class WorldEngine {
         }
       }
 
+      // 5. Prune expired vehicle key permissions and auto-eject unauthorized drivers
+      const expiredKeys = pruneExpiredVehiclePermissions(room.worldId, now);
+      if (expiredKeys.length > 0) {
+        for (const exp of expiredKeys) {
+          const liveVeh = room.shared.vehicles.find((v) => v.id === exp.vehicleId);
+          if (liveVeh?.driverUserId === exp.granteeUserId) {
+            this.exitVehicle(room.worldId, exp.granteeUserId);
+            this.callbacks.emitToastToUser(
+              room.worldId,
+              exp.granteeUserId,
+              `Deine zeitlich begrenzte Fahrberechtigung für „${liveVeh.name}“ ist abgelaufen.`,
+              'warn'
+            );
+          }
+        }
+        this.refreshRoomVehicles(room);
+        for (const p of room.players.values()) {
+          this.syncPlayerOwnedVehicles(room, p.userId);
+          this.callbacks.emitPlayerSync(room.worldId, p.userId, p);
+        }
+        sharedChanged = true;
+      }
+
       if (sharedChanged) {
         this.callbacks.emitWorldSnapshot(room.worldId, room.shared, room.players);
       }
@@ -1986,6 +2591,10 @@ export class WorldEngine {
   }
 
   persistRoom(room: ActiveWorldRoom): void {
+    // Persist live vehicle coordinates to authoritative table
+    for (const v of room.shared.vehicles) {
+      updateOwnedVehicle(room.worldId, v.id, { posX: v.x, posZ: v.z, yaw: v.yaw, condition: v.condition });
+    }
     saveSharedWorldState(room.worldId, room.shared);
     for (const p of room.players.values()) {
       savePlayerWorldState(room.worldId, p);

@@ -10,6 +10,12 @@ import type {
   PlayerHouseState,
   TerritoryControlState,
 } from './types.ts';
+import type {
+  LegacyVehicleModelType,
+  OwnedVehicleRecord,
+  VehicleKeyPermission,
+  VehicleModelType,
+} from './vehiclesData.ts';
 
 export type WorldRole = 'besitzer' | 'administrator' | 'moderator' | 'mitglied' | 'besucher';
 
@@ -96,14 +102,26 @@ export interface WorldSummary {
 
 export interface WorldVehicleState {
   id: string;
+  catalogId?: string;
   name: string;
-  model: 'sedan' | 'cartel_suv' | 'van' | 'coupe';
+  model: VehicleModelType | LegacyVehicleModelType;
   color: string;
   x: number;
   z: number;
   yaw: number;
   driverUserId: string | null;
   driverName: string | null;
+  ownerUserId: string;
+  ownerName: string;
+  condition: number;
+  plate: string;
+  keyCode: string;
+  isSpawned: boolean;
+  topSpeed: number;
+  acceleration: number;
+  handling: number;
+  permissions: VehicleKeyPermission[];
+  purchasedAt: number;
 }
 
 export interface WorldHouseInstance {
@@ -159,6 +177,7 @@ export interface PlayerWorldState {
   houses: Record<string, PlayerHouseState>;
   houseSession: { houseId: string; ownerUserId: string } | null;
   vehicleId: string | null;
+  ownedVehicles?: OwnedVehicleRecord[];
 }
 
 export interface RemotePlayerPresence {
@@ -234,15 +253,23 @@ export type WorldActionPayload =
   | { type: 'heat_decay'; newHeat: number }
   | { type: 'execute_mix'; ingredientIds: string[] }
   | { type: 'buy_house'; houseId: string }
-  | { type: 'place_furniture'; houseId: string; itemId: string; x: number; y: number; z: number; rotY: number; floor: number }
+  | { type: 'place_furniture'; houseId: string; itemId: string; x: number; y: number; z: number; rotY: number; floor: number; fromInventory?: boolean }
   | { type: 'move_furniture'; houseId: string; instanceId: string; x: number; y: number; z: number; rotY: number; floor: number }
-  | { type: 'remove_furniture'; houseId: string; instanceId: string }
+  | { type: 'remove_furniture'; houseId: string; instanceId: string; pickupToInventory?: boolean }
+  | { type: 'fill_pot_soil'; houseId: string; ownerUserId: string; instanceId: string; soilItemId: string }
   | { type: 'plant_house_pot'; houseId: string; ownerUserId: string; instanceId: string; seedId: string }
   | { type: 'harvest_house_pot'; houseId: string; ownerUserId: string; instanceId: string }
   | { type: 'set_house_visit_permission'; houseId: string; targetUserId?: string; allowed?: boolean; isPublicToWorld?: boolean }
   | { type: 'enter_house'; houseId: string; ownerUserId: string }
   | { type: 'leave_house' }
   | { type: 'buy_shop_item'; shopId: string; itemId: string; quantity: number }
+  | { type: 'buy_vehicle'; catalogId: string; color: string; requestId?: string }
+  | { type: 'spawn_vehicle'; vehicleId: string; x?: number; z?: number; yaw?: number }
+  | { type: 'store_vehicle'; vehicleId: string }
+  | { type: 'paint_vehicle'; vehicleId: string; color: string }
+  | { type: 'sell_vehicle'; vehicleId: string }
+  | { type: 'grant_vehicle_key'; vehicleId: string; granteeUserId: string; durationMs: number | null }
+  | { type: 'revoke_vehicle_key'; vehicleId: string; granteeUserId: string }
   | { type: 'manual_save' }
   | { type: 'cheat_command'; command: 'give_cash' | 'unlock_all' | 'clear_heat' | 'add_xp'; amount?: number };
 

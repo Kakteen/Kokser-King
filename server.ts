@@ -832,13 +832,19 @@ io.on('connection', (socket) => {
     }
   );
 
-  socket.on('vehicle:enter', (payload: { vehicleId: string }) => {
-    if (!currentWorldId) return;
-    engine.enterVehicle(currentWorldId, user.id, String(payload?.vehicleId ?? ''));
-    io.to(`world:${currentWorldId}`).emit('world:presence', {
-      worldId: currentWorldId,
-      players: engine.getRemotePresenceList(currentWorldId),
-    });
+  socket.on('vehicle:enter', (payload: { vehicleId: string }, ack?: (res: unknown) => void) => {
+    if (!currentWorldId) {
+      ack?.({ ok: false, error: 'Nicht in einer Welt aktiv.' });
+      return;
+    }
+    const result = engine.enterVehicle(currentWorldId, user.id, String(payload?.vehicleId ?? ''));
+    ack?.(result);
+    if (result.ok) {
+      io.to(`world:${currentWorldId}`).emit('world:presence', {
+        worldId: currentWorldId,
+        players: engine.getRemotePresenceList(currentWorldId),
+      });
+    }
   });
 
   socket.on('vehicle:exit', (payload: { x?: number; z?: number }) => {
@@ -852,7 +858,7 @@ io.on('connection', (socket) => {
 
   socket.on('vehicle:move', (payload: { vehicleId: string; x: number; z: number; yaw: number }) => {
     if (!currentWorldId) return;
-    engine.updateVehicleTransform(
+    const ok = engine.updateVehicleTransform(
       currentWorldId,
       user.id,
       String(payload.vehicleId),
@@ -860,6 +866,7 @@ io.on('connection', (socket) => {
       Number(payload.z),
       Number(payload.yaw)
     );
+    if (!ok) return;
     socket.to(`world:${currentWorldId}`).emit('vehicle:moved', {
       vehicleId: payload.vehicleId,
       x: payload.x,
@@ -992,7 +999,7 @@ async function bootstrap(): Promise<void> {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
       },
       appType: 'spa',
     });

@@ -17,11 +17,65 @@ export interface ProceduralTextures {
   benzieCrest: THREE.CanvasTexture;
   grass: THREE.CanvasTexture;
   roofTiles: THREE.CanvasTexture;
+  woodPlanks: THREE.CanvasTexture;
+  stoneWall: THREE.CanvasTexture;
+  stucco: THREE.CanvasTexture;
   parkPath: THREE.CanvasTexture;
   cobblestone: THREE.CanvasTexture;
   manholeCover: THREE.CanvasTexture;
   trafficSigns: THREE.CanvasTexture;
+  comicGradient: THREE.DataTexture;
+  billboardTextures: THREE.CanvasTexture[];
   anisotropy: number;
+}
+
+const _sharedInkMaterials = new Map<string, THREE.LineBasicMaterial>();
+
+/**
+ * Adds crisp comic-book black ink edge lines to a mesh.
+ * Reuses shared LineBasicMaterial instances per color/opacity for minimal draw-state overhead.
+ */
+export function addInkOutline(
+  mesh: THREE.Mesh,
+  thresholdAngle = 22,
+  color = '#0b0b12',
+  opacity = 0.88
+): THREE.LineSegments {
+  const key = `${color}_${opacity}`;
+  let lineMat = _sharedInkMaterials.get(key);
+  if (!lineMat) {
+    lineMat = new THREE.LineBasicMaterial({
+      color,
+      transparent: opacity < 1,
+      opacity,
+    });
+    _sharedInkMaterials.set(key, lineMat);
+  }
+  const edgesGeo = new THREE.EdgesGeometry(mesh.geometry, thresholdAngle);
+  const lines = new THREE.LineSegments(edgesGeo, lineMat);
+  lines.scale.setScalar(1.002);
+  lines.raycast = () => {};
+  mesh.add(lines);
+  return lines;
+}
+
+/**
+ * Creates a crisp 4-band cel-shading gradient map for THREE.MeshToonMaterial.
+ */
+export function createComicGradientMap(): THREE.DataTexture {
+  // 4 distinct graphic comic shading steps: deep shade, mid-shade, lit, bright highlight
+  const data = new Uint8Array([
+    98, 98, 98, 255,
+    158, 158, 158, 255,
+    218, 218, 218, 255,
+    255, 255, 255, 255,
+  ]);
+  const tex = new THREE.DataTexture(data, 4, 1, THREE.RGBAFormat);
+  tex.minFilter = THREE.NearestFilter;
+  tex.magFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -53,29 +107,124 @@ function finalizeTexture(
 
 export function createSignTexture(
   title: string,
-  bgColor = '#d6d3d1',
-  textColor = '#1c1917',
-  accentColor = '#166534',
+  bgColor = '#fef3c7',
+  textColor = '#0b0b12',
+  accentColor = '#16a34a',
   withCross = false
 ): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 128);
   ctx.fillStyle = bgColor;
   ctx.fillRect(0, 0, 512, 128);
-  ctx.strokeStyle = 'rgba(0,0,0,0.18)';
-  ctx.lineWidth = 6;
-  ctx.strokeRect(4, 4, 504, 120);
+
+  // Subtle comic halftone corner stripe
+  ctx.fillStyle = accentColor;
+  ctx.fillRect(0, 0, 512, 14);
+  ctx.fillRect(0, 114, 512, 14);
+
+  // Thick comic black ink border
+  ctx.strokeStyle = '#0b0b12';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(5, 5, 502, 118);
 
   if (withCross) {
+    ctx.fillStyle = '#0b0b12';
+    ctx.fillRect(36, 48, 56, 20);
+    ctx.fillRect(54, 30, 20, 56);
     ctx.fillStyle = accentColor;
-    ctx.fillRect(36, 46, 56, 20);
-    ctx.fillRect(54, 28, 20, 56);
+    ctx.fillRect(34, 46, 56, 20);
+    ctx.fillRect(52, 28, 20, 56);
+    ctx.strokeStyle = '#0b0b12';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(34, 46, 56, 20);
+    ctx.strokeRect(52, 28, 20, 56);
   }
 
-  ctx.fillStyle = textColor;
-  ctx.font = 'bold 42px "Plus Jakarta Sans", sans-serif';
+  ctx.font = 'bold 42px "Chakra Petch", "Plus Jakarta Sans", sans-serif';
   ctx.textBaseline = 'middle';
   ctx.textAlign = withCross ? 'left' : 'center';
-  ctx.fillText(title, withCross ? 112 : 256, 66);
+  const tx = withCross ? 112 : 256;
+  // Crisp comic offset drop shadow
+  ctx.fillStyle = textColor === '#ffffff' || textColor === '#f4f4f5' ? '#0b0b12' : 'rgba(11,11,18,0.22)';
+  ctx.fillText(title, tx + 3, 69);
+  ctx.fillStyle = textColor;
+  ctx.fillText(title, tx, 66);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createComicBillboardTexture(
+  headline: string,
+  sub: string,
+  bgA: string,
+  bgB: string,
+  accent: string
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 256);
+  const grad = ctx.createLinearGradient(0, 0, 512, 256);
+  grad.addColorStop(0, bgA);
+  grad.addColorStop(1, bgB);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 256);
+
+  // Comic sunburst rays
+  ctx.save();
+  ctx.translate(410, 128);
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  for (let i = 0; i < 12; i++) {
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    const a1 = (i * Math.PI) / 6;
+    const a2 = a1 + 0.22;
+    ctx.lineTo(Math.cos(a1) * 520, Math.sin(a1) * 520);
+    ctx.lineTo(Math.cos(a2) * 520, Math.sin(a2) * 520);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Accent diagonal ribbon
+  ctx.fillStyle = accent;
+  ctx.beginPath();
+  ctx.moveTo(0, 180);
+  ctx.lineTo(512, 150);
+  ctx.lineTo(512, 256);
+  ctx.lineTo(0, 256);
+  ctx.closePath();
+  ctx.fill();
+
+  // Halftone dots bottom corner
+  ctx.fillStyle = 'rgba(11,11,18,0.16)';
+  for (let y = 18; y < 140; y += 18) {
+    for (let x = 18; x < 160; x += 18) {
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Headline with thick comic stroke
+  ctx.font = 'bold 58px "Chakra Petch", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineWidth = 10;
+  ctx.strokeStyle = '#0b0b12';
+  ctx.strokeText(headline, 256, 98);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(headline, 256, 98);
+
+  // Subtitle
+  ctx.font = 'bold 28px "Plus Jakarta Sans", sans-serif';
+  ctx.fillStyle = '#0b0b12';
+  ctx.fillText(sub, 256, 206);
+
+  // Outer comic frame
+  ctx.strokeStyle = '#0b0b12';
+  ctx.lineWidth = 16;
+  ctx.strokeRect(8, 8, 496, 240);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -86,204 +235,303 @@ export function createSignTexture(
 
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTextures {
   const aniso = Math.min(8, Math.max(1, maxAnisotropy));
+  const comicGradient = createComicGradientMap();
 
-  // 1. Dark Sunset-Reflective Asphalt with double/dashed yellow centerline & edge lines
+  // 1. Crisp Graphic Comic Asphalt (slate-blue road with bold yellow dashes)
   const [asphCanvas, asphCtx] = makeCanvas(256, 256);
-  asphCtx.fillStyle = '#1f2126';
+  asphCtx.fillStyle = '#2d3340';
   asphCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4500; i++) {
+  for (let i = 0; i < 600; i++) {
     const x = Math.random() * 256;
     const y = Math.random() * 256;
-    const v = 22 + Math.floor(Math.random() * 24);
-    asphCtx.fillStyle = `rgb(${v},${v},${v + 3})`;
-    asphCtx.fillRect(x, y, 2, 2);
+    asphCtx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.04)' : 'rgba(11,11,18,0.12)';
+    asphCtx.fillRect(x, y, 4, 4);
   }
-  // Subtle edge markings
-  asphCtx.fillStyle = 'rgba(228, 228, 231, 0.35)';
-  asphCtx.fillRect(10, 0, 4, 256);
-  asphCtx.fillRect(242, 0, 4, 256);
-  // Warm yellow dashed center line
-  asphCtx.fillStyle = '#eab308';
-  asphCtx.fillRect(124, 18, 8, 86);
-  asphCtx.fillRect(124, 146, 8, 86);
+  // Crisp outer ink curbs & white lane edges
+  asphCtx.fillStyle = '#0b0b12';
+  asphCtx.fillRect(0, 0, 8, 256);
+  asphCtx.fillRect(248, 0, 8, 256);
+  asphCtx.fillStyle = '#f8fafc';
+  asphCtx.fillRect(12, 0, 6, 256);
+  asphCtx.fillRect(238, 0, 6, 256);
+  // Bold comic yellow dashed center line with black ink outline
+  for (const dy of [16, 144]) {
+    asphCtx.fillStyle = '#0b0b12';
+    asphCtx.fillRect(119, dy - 3, 18, 92);
+    asphCtx.fillStyle = '#facc15';
+    asphCtx.fillRect(122, dy, 12, 86);
+  }
   const asphalt = finalizeTexture(asphCanvas, aniso, 1, 16, true);
 
-  // 1b. White Zebra Crosswalk Stripe Texture
+  // 1b. Crisp White Zebra Crosswalk with Black Ink Outline
   const [cwCanvas, cwCtx] = makeCanvas(256, 128);
   cwCtx.clearRect(0, 0, 256, 128);
-  cwCtx.fillStyle = 'rgba(244, 244, 245, 0.85)';
   for (let x = 12; x < 244; x += 36) {
+    cwCtx.fillStyle = '#0b0b12';
+    cwCtx.fillRect(x - 2, 10, 24, 108);
+    cwCtx.fillStyle = '#fefce8';
     cwCtx.fillRect(x, 12, 20, 104);
   }
   const crosswalk = new THREE.CanvasTexture(cwCanvas);
   crosswalk.colorSpace = THREE.SRGBColorSpace;
   crosswalk.anisotropy = aniso;
 
-  // 2. Warm Stone Sidewalk Slabs (catches warm sunset reflection cleanly)
+  // 2. Warm Sunlit Comic Sidewalk Slabs with Crisp Ink Mortar
   const [swCanvas, swCtx] = makeCanvas(256, 256);
-  swCtx.fillStyle = '#78716c';
+  swCtx.fillStyle = '#c4bab0';
   swCtx.fillRect(0, 0, 256, 256);
-  swCtx.strokeStyle = '#57534e';
-  swCtx.lineWidth = 3;
   for (let y = 0; y < 256; y += 64) {
     for (let x = 0; x < 256; x += 64) {
-      const shade = 112 + Math.floor(Math.random() * 14);
-      swCtx.fillStyle = `rgb(${shade},${shade - 2},${shade - 5})`;
-      swCtx.fillRect(x + 2, y + 2, 60, 60);
+      const tint = (x / 64 + y / 64) % 2 === 0 ? '#d6ccc2' : '#c9bfb5';
+      swCtx.fillStyle = tint;
+      swCtx.fillRect(x + 3, y + 3, 58, 58);
+      // Comic highlight bevel on top-left
+      swCtx.fillStyle = 'rgba(255,255,255,0.28)';
+      swCtx.fillRect(x + 4, y + 4, 56, 6);
+      // Crisp dark ink slab line
+      swCtx.strokeStyle = '#3b3532';
+      swCtx.lineWidth = 4;
       swCtx.strokeRect(x, y, 64, 64);
     }
   }
   const sidewalk = finalizeTexture(swCanvas, aniso, 46, 46, true);
 
-  // 3. Textured Brick & Stone Facade
+  // 3. Comic-Art Brick & Window Facade (neutral-warm base so building color tints pop!)
   const [brCanvas, brCtx] = makeCanvas(256, 256);
-  brCtx.fillStyle = '#78463a';
+  brCtx.fillStyle = '#f5ebe0';
   brCtx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 16) {
     const offset = (y / 16) % 2 === 0 ? 0 : 16;
     for (let x = -16; x < 256; x += 32) {
-      const r = 114 + Math.floor(Math.random() * 32);
-      const g = 74 + Math.floor(Math.random() * 22);
-      const b = 64 + Math.floor(Math.random() * 20);
-      brCtx.fillStyle = `rgb(${r},${g},${b})`;
-      brCtx.fillRect(x + offset + 1, y + 1, 30, 14);
+      const v = 224 + ((x * 7 + y * 13) % 28);
+      brCtx.fillStyle = `rgb(${v},${v - 8},${v - 14})`;
+      brCtx.fillRect(x + offset + 2, y + 2, 28, 12);
+      // Comic ink mortar
+      brCtx.strokeStyle = 'rgba(18, 18, 28, 0.34)';
+      brCtx.lineWidth = 2;
+      brCtx.strokeRect(x + offset + 1, y + 1, 30, 14);
     }
   }
+  // Crisp Comic Windows with ink frames, shutters, sills & diagonal specular sheen
   for (let wy = 24; wy < 240; wy += 64) {
-    for (let wx = 20; wx < 236; wx += 64) {
-      brCtx.fillStyle = '#18181b';
-      brCtx.fillRect(wx - 2, wy - 2, 32, 40);
-      brCtx.fillStyle = '#334155';
-      brCtx.fillRect(wx, wy, 28, 36);
-      brCtx.fillStyle = '#94a3b8';
-      brCtx.fillRect(wx + 13, wy, 2, 36);
-      brCtx.fillRect(wx, wy + 17, 28, 2);
+    for (let wx = 18; wx < 238; wx += 64) {
+      const isLit = ((wx + wy) % 128) === 42 || ((wx * 3 + wy) % 5) === 0;
+      // Window recess shadow
+      brCtx.fillStyle = '#0b0b12';
+      brCtx.fillRect(wx - 4, wy - 4, 38, 46);
+      // Glass pane
+      brCtx.fillStyle = isLit ? '#fde047' : '#38bdf8';
+      brCtx.fillRect(wx, wy, 30, 38);
+      // Upper half sky reflection / diagonal comic slash
+      brCtx.fillStyle = isLit ? '#fef9c3' : '#bae6fd';
+      brCtx.beginPath();
+      brCtx.moveTo(wx, wy + 22);
+      brCtx.lineTo(wx + 20, wy);
+      brCtx.lineTo(wx + 30, wy);
+      brCtx.lineTo(wx + 6, wy + 38);
+      brCtx.lineTo(wx, wy + 38);
+      brCtx.closePath();
+      brCtx.fill();
+      // White frame mullions
+      brCtx.fillStyle = '#0b0b12';
+      brCtx.fillRect(wx + 13, wy, 4, 38);
+      brCtx.fillRect(wx, wy + 17, 30, 4);
+      // Crisp comic window sill
+      brCtx.fillStyle = '#e7e5e4';
+      brCtx.fillRect(wx - 6, wy + 38, 42, 7);
+      brCtx.strokeStyle = '#0b0b12';
+      brCtx.lineWidth = 3;
+      brCtx.strokeRect(wx - 6, wy + 38, 42, 7);
     }
   }
   const brick = finalizeTexture(brCanvas, aniso, 2, 2, true);
 
-  // 4. Modern Glass Tower Facade + Warm Night Window Emissive Map
+  // 4. Stylized Comic Glass Skyscraper Curtain Wall + Vibrant Night Emissive Map
   const [glCanvas, glCtx] = makeCanvas(256, 256);
   const [emCanvas, emCtx] = makeCanvas(256, 256);
-  glCtx.fillStyle = '#0f172a';
+  glCtx.fillStyle = '#0b0b12';
   glCtx.fillRect(0, 0, 256, 256);
   emCtx.fillStyle = '#000000';
   emCtx.fillRect(0, 0, 256, 256);
 
-  for (let y = 8; y < 256; y += 32) {
-    for (let x = 8; x < 256; x += 32) {
-      const lit = Math.random() > 0.36;
-      glCtx.fillStyle = lit ? '#38bdf8' : '#1e293b';
-      glCtx.fillRect(x, y, 22, 22);
-      glCtx.fillStyle = 'rgba(255,255,255,0.16)';
-      glCtx.fillRect(x + 2, y + 2, 8, 18);
+  for (let y = 6; y < 256; y += 32) {
+    for (let x = 6; x < 256; x += 32) {
+      const r = (x * 17 + y * 31) % 10;
+      const lit = r > 3;
+      // Vibrant comic sky/teal glass panes
+      glCtx.fillStyle = lit ? (r > 7 ? '#fef08a' : '#38bdf8') : '#1e3a5f';
+      glCtx.fillRect(x, y, 24, 24);
+
+      // Bold comic diagonal specular slash
+      glCtx.fillStyle = 'rgba(255,255,255,0.45)';
+      glCtx.beginPath();
+      glCtx.moveTo(x + 2, y + 18);
+      glCtx.lineTo(x + 16, y + 2);
+      glCtx.lineTo(x + 22, y + 2);
+      glCtx.lineTo(x + 8, y + 22);
+      glCtx.closePath();
+      glCtx.fill();
+
+      // Thick comic ink border around each pane
+      glCtx.strokeStyle = '#0b0b12';
+      glCtx.lineWidth = 3;
+      glCtx.strokeRect(x, y, 24, 24);
 
       if (lit) {
-        const warm = Math.random() > 0.28;
-        emCtx.fillStyle = warm ? '#fde68a' : '#7dd3fc';
-        emCtx.fillRect(x + 1, y + 1, 20, 20);
+        const warm = r > 6;
+        emCtx.fillStyle = warm ? '#fde047' : '#67e8f9';
+        emCtx.fillRect(x + 1, y + 1, 22, 22);
       }
     }
   }
   const glassFacade = finalizeTexture(glCanvas, aniso, 2, 3, true);
   const glassEmissive = finalizeTexture(emCanvas, aniso, 2, 3, true);
 
-  // 5. Corrugated Metal
+  // 5. Comic Corrugated Metal (bold cel-shaded ribs + ink lines + rivets)
   const [coCanvas, coCtx] = makeCanvas(256, 256);
-  for (let x = 0; x < 256; x += 16) {
-    coCtx.fillStyle = '#d4d4d8';
-    coCtx.fillRect(x, 0, 8, 256);
-    coCtx.fillStyle = '#71717a';
-    coCtx.fillRect(x + 8, 0, 8, 256);
+  for (let x = 0; x < 256; x += 24) {
+    coCtx.fillStyle = '#f4f4f5';
+    coCtx.fillRect(x, 0, 10, 256);
+    coCtx.fillStyle = '#cbd5e1';
+    coCtx.fillRect(x + 10, 0, 10, 256);
+    coCtx.fillStyle = '#0b0b12';
+    coCtx.fillRect(x + 20, 0, 4, 256);
+  }
+  // Horizontal seam with rivets
+  for (let y = 64; y < 256; y += 64) {
+    coCtx.fillStyle = '#0b0b12';
+    coCtx.fillRect(0, y, 256, 3);
+    for (let x = 12; x < 256; x += 24) {
+      coCtx.fillStyle = '#334155';
+      coCtx.beginPath();
+      coCtx.arc(x, y - 8, 2.5, 0, Math.PI * 2);
+      coCtx.fill();
+    }
   }
   const corrugated = finalizeTexture(coCanvas, aniso, 3, 1, true);
 
-  // 6. Concrete Industrial Wall
+  // 6. Graphic Comic Concrete Panels (neutral light so tint pops cleanly)
   const [cnCanvas, cnCtx] = makeCanvas(256, 256);
-  cnCtx.fillStyle = '#71717a';
+  cnCtx.fillStyle = '#e5e7eb';
   cnCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 3000; i++) {
-    const shade = 95 + Math.floor(Math.random() * 35);
-    cnCtx.fillStyle = `rgb(${shade},${shade},${shade + 2})`;
-    cnCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 3);
+  // Subtle halftone shadow strip on bottom of each panel
+  for (let y = 0; y < 256; y += 64) {
+    cnCtx.fillStyle = 'rgba(15, 23, 42, 0.08)';
+    cnCtx.fillRect(0, y + 48, 256, 16);
+    // Bold panel seam
+    cnCtx.fillStyle = '#0b0b12';
+    cnCtx.fillRect(0, y, 256, 4);
+    for (let x = 16; x < 256; x += 64) {
+      cnCtx.fillStyle = 'rgba(15,23,42,0.16)';
+      cnCtx.beginPath();
+      cnCtx.arc(x, y + 14, 2.5, 0, Math.PI * 2);
+      cnCtx.arc(x + 32, y + 14, 2.5, 0, Math.PI * 2);
+      cnCtx.fill();
+    }
   }
-  cnCtx.strokeStyle = '#52525b';
-  cnCtx.lineWidth = 2;
-  for (let y = 0; y <= 256; y += 64) {
-    cnCtx.beginPath();
-    cnCtx.moveTo(0, y);
-    cnCtx.lineTo(256, y);
-    cnCtx.stroke();
+  // Vertical panel seams
+  for (let x = 0; x < 256; x += 128) {
+    cnCtx.fillStyle = '#0b0b12';
+    cnCtx.fillRect(x, 0, 3, 256);
+  }
+  // Comic accent square windows
+  for (let wy = 18; wy < 256; wy += 64) {
+    for (let wx = 26; wx < 256; wx += 64) {
+      cnCtx.fillStyle = '#0b0b12';
+      cnCtx.fillRect(wx - 3, wy - 3, 30, 28);
+      cnCtx.fillStyle = ((wx + wy) % 128 === 44) ? '#fef08a' : '#38bdf8';
+      cnCtx.fillRect(wx, wy, 24, 22);
+      cnCtx.fillStyle = 'rgba(255,255,255,0.45)';
+      cnCtx.fillRect(wx + 2, wy + 2, 10, 8);
+    }
   }
   const concrete = finalizeTexture(cnCanvas, aniso, 2, 2, true);
 
-  // 7. Lit Shopfront Interior Shelves Texture
+  // 7. Bright Comic Shopfront Interior Shelves
   const [siCanvas, siCtx] = makeCanvas(512, 256);
   const siGrad = siCtx.createLinearGradient(0, 0, 0, 256);
-  siGrad.addColorStop(0, '#44403c');
-  siGrad.addColorStop(0.25, '#292524');
-  siGrad.addColorStop(1, '#1c1917');
+  siGrad.addColorStop(0, '#fef3c7');
+  siGrad.addColorStop(0.35, '#fde68a');
+  siGrad.addColorStop(1, '#78350f');
   siCtx.fillStyle = siGrad;
   siCtx.fillRect(0, 0, 512, 256);
-  siCtx.fillStyle = '#fef3c7';
-  siCtx.fillRect(48, 18, 160, 12);
-  siCtx.fillRect(290, 18, 160, 12);
-  const itemColors = ['#38bdf8', '#4ade80', '#fbbf24', '#f87171', '#e2e8f0', '#a78bfa'];
-  for (let row = 78; row <= 198; row += 40) {
-    siCtx.fillStyle = '#57534e';
-    siCtx.fillRect(24, row + 24, 464, 5);
-    for (let x = 32; x < 476; x += 22) {
-      if ((x + row) % 7 === 0) continue;
+  // Comic ceiling lights
+  siCtx.fillStyle = '#ffffff';
+  siCtx.fillRect(42, 14, 172, 16);
+  siCtx.fillRect(298, 14, 172, 16);
+  siCtx.strokeStyle = '#0b0b12';
+  siCtx.lineWidth = 4;
+  siCtx.strokeRect(42, 14, 172, 16);
+  siCtx.strokeRect(298, 14, 172, 16);
+  const itemColors = ['#0ea5e9', '#22c55e', '#f97316', '#ef4444', '#a855f7', '#facc15'];
+  for (let row = 78; row <= 198; row += 42) {
+    siCtx.fillStyle = '#0b0b12';
+    siCtx.fillRect(18, row + 24, 476, 10);
+    siCtx.fillStyle = '#92400e';
+    siCtx.fillRect(20, row + 26, 472, 6);
+    for (let x = 28; x < 480; x += 26) {
+      if ((x + row) % 9 === 0) continue;
       siCtx.fillStyle = itemColors[(x + row) % itemColors.length];
-      siCtx.fillRect(x, row + 4, 14, 20);
+      siCtx.fillRect(x, row + 2, 18, 22);
+      siCtx.strokeStyle = '#0b0b12';
+      siCtx.lineWidth = 2.5;
+      siCtx.strokeRect(x, row + 2, 18, 22);
     }
   }
   const shopInterior = new THREE.CanvasTexture(siCanvas);
   shopInterior.colorSpace = THREE.SRGBColorSpace;
   shopInterior.anisotropy = aniso;
 
-  // 8. Glowing "OPEN" Neon Window Sign
+  // 8. Punchy Comic "OPEN" Neon Sign
   const [opCanvas, opCtx] = makeCanvas(256, 128);
-  opCtx.fillStyle = '#09090b';
+  opCtx.fillStyle = '#180c2e';
   opCtx.fillRect(0, 0, 256, 128);
-  opCtx.strokeStyle = '#d946ef';
-  opCtx.lineWidth = 8;
-  opCtx.strokeRect(12, 16, 232, 96);
-  opCtx.fillStyle = '#f0abfc';
-  opCtx.font = 'bold 62px "Chakra Petch", sans-serif';
+  opCtx.strokeStyle = '#0b0b12';
+  opCtx.lineWidth = 14;
+  opCtx.strokeRect(8, 8, 240, 112);
+  opCtx.strokeStyle = '#f43f5e';
+  opCtx.lineWidth = 7;
+  opCtx.strokeRect(14, 14, 228, 100);
+  opCtx.font = 'bold 64px "Chakra Petch", sans-serif';
   opCtx.textAlign = 'center';
   opCtx.textBaseline = 'middle';
+  opCtx.lineWidth = 8;
+  opCtx.strokeStyle = '#0b0b12';
+  opCtx.strokeText('OPEN', 128, 66);
+  opCtx.fillStyle = '#fef08a';
   opCtx.fillText('OPEN', 128, 66);
   const openNeon = new THREE.CanvasTexture(opCanvas);
   openNeon.colorSpace = THREE.SRGBColorSpace;
 
-  // 8b. Benzie Cartel Crimson & Gold Crest Banner
+  // 8b. Benzie Cartel Crimson & Gold Comic Crest Banner
   const [bzCanvas, bzCtx] = makeCanvas(512, 160);
-  bzCtx.fillStyle = '#18060a';
+  bzCtx.fillStyle = '#2d060e';
   bzCtx.fillRect(0, 0, 512, 160);
   bzCtx.strokeStyle = '#dc2626';
-  bzCtx.lineWidth = 8;
+  bzCtx.lineWidth = 12;
   bzCtx.strokeRect(6, 6, 500, 148);
   bzCtx.strokeStyle = '#facc15';
-  bzCtx.lineWidth = 3;
-  bzCtx.strokeRect(14, 14, 484, 132);
-  // Gold diamond crest
+  bzCtx.lineWidth = 4;
+  bzCtx.strokeRect(16, 16, 480, 128);
   bzCtx.fillStyle = '#dc2626';
   bzCtx.beginPath();
-  bzCtx.moveTo(64, 34);
-  bzCtx.lineTo(96, 80);
-  bzCtx.lineTo(64, 126);
-  bzCtx.lineTo(32, 80);
+  bzCtx.moveTo(64, 30);
+  bzCtx.lineTo(100, 80);
+  bzCtx.lineTo(64, 130);
+  bzCtx.lineTo(28, 80);
   bzCtx.closePath();
   bzCtx.fill();
   bzCtx.strokeStyle = '#facc15';
-  bzCtx.lineWidth = 3;
+  bzCtx.lineWidth = 4;
   bzCtx.stroke();
-  bzCtx.fillStyle = '#fef08a';
   bzCtx.font = 'bold 42px "Chakra Petch", sans-serif';
   bzCtx.textAlign = 'left';
   bzCtx.textBaseline = 'middle';
-  bzCtx.fillText('BENZIE KARTELL', 118, 72);
+  bzCtx.lineWidth = 6;
+  bzCtx.strokeStyle = '#0b0b12';
+  bzCtx.strokeText('BENZIE KARTELL', 118, 70);
+  bzCtx.fillStyle = '#fef08a';
+  bzCtx.fillText('BENZIE KARTELL', 118, 70);
   bzCtx.fillStyle = '#fca5a5';
   bzCtx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
   bzCtx.fillText('FAMILIA · EHRE · KONTROLLE', 120, 114);
@@ -291,18 +539,24 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   benzieCrest.colorSpace = THREE.SRGBColorSpace;
   benzieCrest.anisotropy = aniso;
 
-  // 9. Water Tower Tank Texture ("HAFENSTADT")
+  // 9. Comic Water Tower Tank ("HAFENSTADT")
   const [wtCanvas, wtCtx] = makeCanvas(512, 256);
-  wtCtx.fillStyle = '#cbd5e1';
+  wtCtx.fillStyle = '#e0f2fe';
   wtCtx.fillRect(0, 0, 512, 256);
-  wtCtx.fillStyle = '#94a3b8';
-  for (let y = 0; y < 256; y += 36) {
-    wtCtx.fillRect(0, y, 512, 3);
+  wtCtx.fillStyle = '#0284c7';
+  wtCtx.fillRect(0, 0, 512, 42);
+  wtCtx.fillRect(0, 214, 512, 42);
+  wtCtx.fillStyle = '#0b0b12';
+  for (let y = 42; y <= 214; y += 86) {
+    wtCtx.fillRect(0, y, 512, 5);
   }
-  wtCtx.fillStyle = '#1e293b';
-  wtCtx.font = 'bold 46px "Chakra Petch", sans-serif';
+  wtCtx.font = 'bold 54px "Chakra Petch", sans-serif';
   wtCtx.textAlign = 'center';
   wtCtx.textBaseline = 'middle';
+  wtCtx.lineWidth = 6;
+  wtCtx.strokeStyle = '#0b0b12';
+  wtCtx.strokeText('HAFENSTADT', 256, 128);
+  wtCtx.fillStyle = '#facc15';
   wtCtx.fillText('HAFENSTADT', 256, 128);
   const waterTower = new THREE.CanvasTexture(wtCanvas);
   waterTower.colorSpace = THREE.SRGBColorSpace;
@@ -323,98 +577,182 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 11. Radial Soft Contact Shadow Texture
   const [csCanvas, csCtx] = makeCanvas(128, 128);
   const grad = csCtx.createRadialGradient(64, 64, 6, 64, 64, 60);
-  grad.addColorStop(0, 'rgba(0,0,0,0.62)');
-  grad.addColorStop(0.55, 'rgba(0,0,0,0.25)');
-  grad.addColorStop(1, 'rgba(0,0,0,0.0)');
+  grad.addColorStop(0, 'rgba(11,11,18,0.62)');
+  grad.addColorStop(0.6, 'rgba(11,11,18,0.32)');
+  grad.addColorStop(1, 'rgba(11,11,18,0.0)');
   csCtx.fillStyle = grad;
   csCtx.fillRect(0, 0, 128, 128);
   const contactShadow = new THREE.CanvasTexture(csCanvas);
   contactShadow.colorSpace = THREE.SRGBColorSpace;
 
-  // 12. Organic Green Grass with Stippled Lawn Blades & Wildflower Flecks
+  // 12. Vivid Stylized Comic Grass with Clover & Flower Pops
   const [grCanvas, grCtx] = makeCanvas(256, 256);
-  grCtx.fillStyle = '#264e22';
+  grCtx.fillStyle = '#4ade80';
   grCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 5000; i++) {
-    const gx = Math.random() * 256;
-    const gy = Math.random() * 256;
-    const gShade = 40 + Math.floor(Math.random() * 45);
-    grCtx.fillStyle = `rgb(${Math.floor(gShade * 0.7)},${gShade + 25},${Math.floor(gShade * 0.5)})`;
-    grCtx.fillRect(gx, gy, 2, 3);
+  // Stylized mowed lawn stripes
+  grCtx.fillStyle = '#22c55e';
+  for (let x = 0; x < 256; x += 64) {
+    grCtx.fillRect(x, 0, 32, 256);
   }
-  // Subtle clover and buttercup specks
-  for (let i = 0; i < 90; i++) {
-    const fx = Math.random() * 256;
-    const fy = Math.random() * 256;
-    grCtx.fillStyle = Math.random() > 0.4 ? '#fef08a' : '#f8fafc';
+  // Playful comic grass tufts
+  grCtx.strokeStyle = '#15803d';
+  grCtx.lineWidth = 3;
+  for (let i = 0; i < 65; i++) {
+    const gx = (i * 47) % 246 + 5;
+    const gy = (i * 83) % 246 + 5;
     grCtx.beginPath();
-    grCtx.arc(fx, fy, 1.6, 0, Math.PI * 2);
-    grCtx.fill();
+    grCtx.moveTo(gx, gy);
+    grCtx.lineTo(gx - 3, gy - 7);
+    grCtx.moveTo(gx, gy);
+    grCtx.lineTo(gx + 3, gy - 6);
+    grCtx.stroke();
   }
-  const grass = finalizeTexture(grCanvas, aniso, 24, 24, true);
+  // Tiny comic daisy/buttercup specks
+  const flowerCols = ['#fef08a', '#ffffff', '#f472b6', '#fb923c'];
+  for (let i = 0; i < 28; i++) {
+    const fx = (i * 97 + 15) % 240 + 8;
+    const fy = (i * 61 + 23) % 240 + 8;
+    grCtx.fillStyle = flowerCols[i % flowerCols.length];
+    grCtx.beginPath();
+    grCtx.arc(fx, fy, 3.2, 0, Math.PI * 2);
+    grCtx.fill();
+    grCtx.strokeStyle = '#0b0b12';
+    grCtx.lineWidth = 1.2;
+    grCtx.stroke();
+  }
+  const grass = finalizeTexture(grCanvas, aniso, 16, 16, true);
 
-  // 13. Overlapping Terracotta / Dark Slate Roof Shingle Tiles
+  // 13. Stylized Comic Terracotta / Slate Shingle Roof Tiles
   const [rfCanvas, rfCtx] = makeCanvas(256, 256);
-  rfCtx.fillStyle = '#374151';
+  rfCtx.fillStyle = '#dc2626';
   rfCtx.fillRect(0, 0, 256, 256);
-  const tileH = 24;
+  const tileH = 32;
   const tileW = 32;
   for (let y = 0; y < 256; y += tileH) {
     const rowOffset = (y / tileH) % 2 === 0 ? 0 : tileW / 2;
     for (let x = -tileW; x < 256 + tileW; x += tileW) {
-      const shade = 52 + Math.floor(Math.random() * 24);
-      rfCtx.fillStyle = `rgb(${shade + 8},${shade},${shade - 4})`;
-      rfCtx.fillRect(x + rowOffset + 1, y + 2, tileW - 2, tileH - 4);
-      // Bottom bevel shadow
-      rfCtx.fillStyle = 'rgba(0,0,0,0.36)';
-      rfCtx.fillRect(x + rowOffset, y + tileH - 3, tileW, 3);
-      // Top highlight
-      rfCtx.fillStyle = 'rgba(255,255,255,0.12)';
-      rfCtx.fillRect(x + rowOffset + 1, y + 2, tileW - 2, 2);
+      rfCtx.fillStyle = ((x + y) / tileW) % 2 === 0 ? '#ef4444' : '#c2410c';
+      rfCtx.beginPath();
+      rfCtx.roundRect(x + rowOffset + 1, y + 1, tileW - 2, tileH - 2, [2, 2, 10, 10]);
+      rfCtx.fill();
+      rfCtx.fillStyle = 'rgba(255,255,255,0.22)';
+      rfCtx.fillRect(x + rowOffset + 5, y + 4, tileW - 10, 5);
+      rfCtx.strokeStyle = '#0b0b12';
+      rfCtx.lineWidth = 2.5;
+      rfCtx.stroke();
     }
   }
-  const roofTiles = finalizeTexture(rfCanvas, aniso, 6, 6, true);
+  const roofTiles = finalizeTexture(rfCanvas, aniso, 5, 5, true);
 
-  // 14. Fine Golden-Buff Park Walkway Gravel & Cobblestone Path
-  const [ppCanvas, ppCtx] = makeCanvas(256, 256);
-  ppCtx.fillStyle = '#c7bca7';
-  ppCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4000; i++) {
-    const px = Math.random() * 256;
-    const py = Math.random() * 256;
-    const pShade = 175 + Math.floor(Math.random() * 40);
-    ppCtx.fillStyle = `rgb(${pShade + 5},${pShade},${pShade - 12})`;
-    ppCtx.fillRect(px, py, 2, 2);
+  // 13b. Warm Comic Wood Planks (balconies, shutters, porches, fences, doors)
+  const [wdCanvas, wdCtx] = makeCanvas(256, 256);
+  wdCtx.fillStyle = '#c28b59';
+  wdCtx.fillRect(0, 0, 256, 256);
+  const plankH = 32;
+  for (let y = 0; y < 256; y += plankH) {
+    const shade = ((y / plankH) % 3) * 10 - 10;
+    wdCtx.fillStyle = `rgb(${205 + shade}, ${152 + shade}, ${104 + shade})`;
+    wdCtx.fillRect(0, y + 2, 256, plankH - 4);
+    // Highlight top edge
+    wdCtx.fillStyle = 'rgba(255,248,220,0.22)';
+    wdCtx.fillRect(0, y + 2, 256, 5);
+    // Subtle wood grain strokes
+    wdCtx.strokeStyle = 'rgba(92,50,18,0.22)';
+    wdCtx.lineWidth = 2;
+    for (let g = 0; g < 3; g++) {
+      const gy = y + 9 + g * 8;
+      wdCtx.beginPath();
+      wdCtx.moveTo(0, gy);
+      wdCtx.bezierCurveTo(85, gy + (g % 2 === 0 ? 3 : -3), 170, gy + (g % 2 === 0 ? -2 : 2), 256, gy);
+      wdCtx.stroke();
+    }
+    // Vertical plank joint & nails
+    const jx = ((y / plankH) * 97 + 42) % 220 + 18;
+    wdCtx.fillStyle = '#1f1209';
+    wdCtx.fillRect(jx, y, 3, plankH);
+    wdCtx.fillRect(0, y, 256, 3);
+    wdCtx.fillStyle = '#3b2414';
+    wdCtx.beginPath();
+    wdCtx.arc(jx - 8, y + 8, 2, 0, Math.PI * 2);
+    wdCtx.arc(jx - 8, y + plankH - 8, 2, 0, Math.PI * 2);
+    wdCtx.arc(jx + 10, y + 8, 2, 0, Math.PI * 2);
+    wdCtx.arc(jx + 10, y + plankH - 8, 2, 0, Math.PI * 2);
+    wdCtx.fill();
   }
-  // Soft flagstone stepping stones
-  ppCtx.strokeStyle = 'rgba(87, 83, 78, 0.45)';
-  ppCtx.lineWidth = 2;
-  for (let y = 8; y < 256; y += 48) {
-    for (let x = 8; x < 256; x += 48) {
-      const stoneShade = 145 + Math.floor(Math.random() * 20);
-      ppCtx.fillStyle = `rgb(${stoneShade},${stoneShade - 3},${stoneShade - 8})`;
+  const woodPlanks = finalizeTexture(wdCanvas, aniso, 2, 2, true);
+
+  // 13c. Dressed Ashlar Stone Wall (foundations, plinths, garden walls, chimneys)
+  const [stCanvas, stCtx] = makeCanvas(256, 256);
+  stCtx.fillStyle = '#334155';
+  stCtx.fillRect(0, 0, 256, 256);
+  for (let row = 0; row < 8; row++) {
+    const sy = row * 32;
+    const shift = row % 2 === 0 ? 0 : 28;
+    for (let sx = -32; sx < 288; sx += 64) {
+      const v = 138 + ((sx * 7 + row * 19) % 34);
+      stCtx.fillStyle = `rgb(${v}, ${v + 2}, ${v + 8})`;
+      stCtx.beginPath();
+      stCtx.roundRect(sx + shift + 2, sy + 2, 60, 28, 4);
+      stCtx.fill();
+      stCtx.fillStyle = 'rgba(255,255,255,0.22)';
+      stCtx.fillRect(sx + shift + 5, sy + 4, 54, 4);
+      stCtx.fillStyle = 'rgba(15,23,42,0.16)';
+      stCtx.fillRect(sx + shift + 4, sy + 22, 56, 6);
+      stCtx.strokeStyle = '#0f172a';
+      stCtx.lineWidth = 2.5;
+      stCtx.stroke();
+    }
+  }
+  const stoneWall = finalizeTexture(stCanvas, aniso, 2, 1, true);
+
+  // 13d. Warm Comic Stucco Plaster (neutral light tintable facade with subtle weathering)
+  const [suCanvas, suCtx] = makeCanvas(256, 256);
+  suCtx.fillStyle = '#f8fafc';
+  suCtx.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 480; i++) {
+    const x = (i * 53) % 256;
+    const y = (i * 97) % 256;
+    suCtx.fillStyle = i % 3 === 0 ? 'rgba(15,23,42,0.045)' : 'rgba(255,255,255,0.18)';
+    suCtx.fillRect(x, y, 6 + (i % 5), 4 + (i % 4));
+  }
+  // Subtle horizontal architectural plaster relief seams
+  suCtx.fillStyle = 'rgba(15,23,42,0.07)';
+  for (let y = 64; y < 256; y += 64) {
+    suCtx.fillRect(0, y, 256, 2);
+  }
+  const stucco = finalizeTexture(suCanvas, aniso, 2, 2, true);
+
+  // 14. Warm Comic Park Stepping-Stone Walkway
+  const [ppCanvas, ppCtx] = makeCanvas(256, 256);
+  ppCtx.fillStyle = '#fde68a';
+  ppCtx.fillRect(0, 0, 256, 256);
+  for (let y = 10; y < 256; y += 52) {
+    for (let x = 10; x < 256; x += 52) {
+      ppCtx.fillStyle = ((x + y) % 2 === 0) ? '#f5deb3' : '#e7c9a9';
       ppCtx.beginPath();
-      ppCtx.roundRect(x + (y % 32), y + 4, 38, 36, 8);
+      ppCtx.roundRect(x + ((y / 52) % 2) * 14, y, 38, 36, 10);
       ppCtx.fill();
+      ppCtx.strokeStyle = '#78350f';
+      ppCtx.lineWidth = 3;
       ppCtx.stroke();
     }
   }
-  const parkPath = finalizeTexture(ppCanvas, aniso, 12, 12, true);
+  const parkPath = finalizeTexture(ppCanvas, aniso, 10, 10, true);
 
-  // 15. Historic Old Town Square Cobblestone
+  // 15. Stylized Cobblestone Square
   const [cbCanvas, cbCtx] = makeCanvas(256, 256);
-  cbCtx.fillStyle = '#292524';
+  cbCtx.fillStyle = '#334155';
   cbCtx.fillRect(0, 0, 256, 256);
   for (let y = 0; y < 256; y += 32) {
     const shift = (y / 32) % 2 === 0 ? 0 : 16;
     for (let x = -16; x < 256; x += 32) {
-      const v = 88 + Math.floor(Math.random() * 28);
-      cbCtx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+      cbCtx.fillStyle = ((x / 32 + y / 32) % 2 === 0) ? '#cbd5e1' : '#94a3b8';
       cbCtx.beginPath();
-      cbCtx.roundRect(x + shift + 2, y + 2, 28, 28, 5);
+      cbCtx.roundRect(x + shift + 2, y + 2, 28, 28, 6);
       cbCtx.fill();
-      cbCtx.fillStyle = 'rgba(255,255,255,0.08)';
-      cbCtx.fillRect(x + shift + 4, y + 4, 24, 6);
+      cbCtx.strokeStyle = '#0b0b12';
+      cbCtx.lineWidth = 2.5;
+      cbCtx.stroke();
     }
   }
   const cobblestone = finalizeTexture(cbCanvas, aniso, 16, 16, true);
@@ -422,37 +760,27 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   // 16. Cast-Iron City Sewer Manhole Cover
   const [mhCanvas, mhCtx] = makeCanvas(256, 256);
   mhCtx.clearRect(0, 0, 256, 256);
-  // Outer asphalt ring
-  mhCtx.fillStyle = '#27272a';
+  mhCtx.fillStyle = '#0b0b12';
   mhCtx.beginPath();
   mhCtx.arc(128, 128, 124, 0, Math.PI * 2);
   mhCtx.fill();
-  // Cast iron disc
-  mhCtx.fillStyle = '#18181b';
+  mhCtx.fillStyle = '#475569';
   mhCtx.beginPath();
-  mhCtx.arc(128, 128, 114, 0, Math.PI * 2);
+  mhCtx.arc(128, 128, 110, 0, Math.PI * 2);
   mhCtx.fill();
-  mhCtx.strokeStyle = '#52525b';
-  mhCtx.lineWidth = 4;
+  mhCtx.strokeStyle = '#0b0b12';
+  mhCtx.lineWidth = 6;
   mhCtx.beginPath();
-  mhCtx.arc(128, 128, 98, 0, Math.PI * 2);
+  mhCtx.arc(128, 128, 86, 0, Math.PI * 2);
   mhCtx.stroke();
-  mhCtx.beginPath();
-  mhCtx.arc(128, 128, 64, 0, Math.PI * 2);
-  mhCtx.stroke();
-  // Grip notches
-  for (let a = 0; a < Math.PI * 2; a += Math.PI / 8) {
-    const x1 = 128 + Math.cos(a) * 70;
-    const y1 = 128 + Math.sin(a) * 70;
-    const x2 = 128 + Math.cos(a) * 94;
-    const y2 = 128 + Math.sin(a) * 94;
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 6) {
     mhCtx.beginPath();
-    mhCtx.moveTo(x1, y1);
-    mhCtx.lineTo(x2, y2);
+    mhCtx.moveTo(128 + Math.cos(a) * 60, 128 + Math.sin(a) * 60);
+    mhCtx.lineTo(128 + Math.cos(a) * 102, 128 + Math.sin(a) * 102);
     mhCtx.stroke();
   }
-  mhCtx.fillStyle = '#71717a';
-  mhCtx.font = 'bold 15px "Chakra Petch", sans-serif';
+  mhCtx.fillStyle = '#facc15';
+  mhCtx.font = 'bold 18px "Chakra Petch", sans-serif';
   mhCtx.textAlign = 'center';
   mhCtx.textBaseline = 'middle';
   mhCtx.fillText('STADTWERKE', 128, 128);
@@ -460,12 +788,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   manholeCover.colorSpace = THREE.SRGBColorSpace;
   manholeCover.anisotropy = aniso;
 
-  // 17. High-Fidelity Traffic Signs Atlas (Stop, 50 Speed, Pedestrian Cross, One Way)
+  // 17. High-Contrast Comic Traffic Signs Atlas
   const [tsCanvas, tsCtx] = makeCanvas(512, 256);
-  tsCtx.fillStyle = '#18181b';
+  tsCtx.fillStyle = '#0b0b12';
   tsCtx.fillRect(0, 0, 512, 256);
 
-  // Sign 1: STOP Sign (Top-Left)
   const drawOctagon = (ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) => {
     ctx.beginPath();
     for (let i = 0; i < 8; i++) {
@@ -477,29 +804,28 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     }
     ctx.closePath();
   };
-  tsCtx.fillStyle = '#dc2626';
+  tsCtx.fillStyle = '#ef4444';
   drawOctagon(tsCtx, 128, 128, 108);
   tsCtx.fill();
   tsCtx.strokeStyle = '#ffffff';
-  tsCtx.lineWidth = 6;
-  drawOctagon(tsCtx, 128, 128, 98);
+  tsCtx.lineWidth = 10;
+  drawOctagon(tsCtx, 128, 128, 96);
   tsCtx.stroke();
   tsCtx.fillStyle = '#ffffff';
-  tsCtx.font = 'bold 56px "Plus Jakarta Sans", sans-serif';
+  tsCtx.font = 'bold 58px "Chakra Petch", sans-serif';
   tsCtx.textAlign = 'center';
   tsCtx.textBaseline = 'middle';
   tsCtx.fillText('STOP', 128, 128);
 
-  // Sign 2: 50 km/h Speed Limit Sign (Top-Right)
   tsCtx.fillStyle = '#ffffff';
   tsCtx.beginPath();
   tsCtx.arc(384, 128, 106, 0, Math.PI * 2);
   tsCtx.fill();
-  tsCtx.strokeStyle = '#dc2626';
-  tsCtx.lineWidth = 18;
+  tsCtx.strokeStyle = '#ef4444';
+  tsCtx.lineWidth = 20;
   tsCtx.stroke();
-  tsCtx.fillStyle = '#18181b';
-  tsCtx.font = 'bold 96px "Plus Jakarta Sans", sans-serif';
+  tsCtx.fillStyle = '#0b0b12';
+  tsCtx.font = 'bold 96px "Chakra Petch", sans-serif';
   tsCtx.textAlign = 'center';
   tsCtx.textBaseline = 'middle';
   tsCtx.fillText('50', 384, 132);
@@ -507,6 +833,14 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const trafficSigns = new THREE.CanvasTexture(tsCanvas);
   trafficSigns.colorSpace = THREE.SRGBColorSpace;
   trafficSigns.anisotropy = aniso;
+
+  // 18. Vibrant Comic Rooftop Billboards
+  const billboardTextures = [
+    createComicBillboardTexture('SYNDICAT I', 'STADT DER CHANCEN', '#0ea5e9', '#1d4ed8', '#facc15'),
+    createComicBillboardTexture('KRAUT & CO.', '100% STADTFRISCH', '#16a34a', '#065f46', '#fde047'),
+    createComicBillboardTexture('NIGHT CLUB', 'OPEN AB 20 UHR', '#db2777', '#7e22ce', '#67e8f9'),
+    createComicBillboardTexture('AUTO-PROFI', 'SCHNELL & LAUT', '#ea580c', '#b91c1c', '#fef08a'),
+  ];
 
   return {
     asphalt,
@@ -529,6 +863,11 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     cobblestone,
     manholeCover,
     trafficSigns,
+    woodPlanks,
+    stoneWall,
+    stucco,
+    comicGradient,
+    billboardTextures,
     anisotropy: aniso,
   };
 }
@@ -544,9 +883,9 @@ export function createSkyDomeMaterial(): {
   };
 } {
   const uniforms = {
-    uZenithColor: { value: new THREE.Color('#2e2559') },
-    uMidColor: { value: new THREE.Color('#c0566b') },
-    uHorizonColor: { value: new THREE.Color('#fb923c') },
+    uZenithColor: { value: new THREE.Color('#2563eb') },
+    uMidColor: { value: new THREE.Color('#f472b6') },
+    uHorizonColor: { value: new THREE.Color('#fbbf24') },
     uSunDir: { value: new THREE.Vector3(-0.85, 0.14, -0.45).normalize() },
     uSunIntensity: { value: 1.0 },
   };
@@ -571,7 +910,6 @@ export function createSkyDomeMaterial(): {
       uniform vec3 uSunDir;
       uniform float uSunIntensity;
 
-      // Simple soft procedural cloud bands
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
       }
@@ -590,26 +928,29 @@ export function createSkyDomeMaterial(): {
         vec3 dir = normalize(vWorldDir);
         float h = clamp(dir.y, 0.0, 1.0);
 
-        vec3 sky = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.24, h));
-        sky = mix(sky, uZenithColor, smoothstep(0.20, 0.78, h));
+        // Stylized crisp cel-banded sky gradient
+        float band1 = smoothstep(0.0, 0.25, h);
+        float band2 = smoothstep(0.22, 0.72, h);
+        vec3 sky = mix(uHorizonColor, uMidColor, band1);
+        sky = mix(sky, uZenithColor, band2);
 
-        // Soft warm clouds in upper sky
-        if (dir.y > 0.04) {
-          vec2 uv = dir.xz / (dir.y + 0.18) * 1.4;
-          float n = noise(uv * 2.1) * 0.6 + noise(uv * 4.7) * 0.4;
-          float cloudMask = smoothstep(0.52, 0.85, n) * smoothstep(0.04, 0.28, dir.y) * 0.48;
-          vec3 cloudCol = mix(uMidColor, uHorizonColor * 1.15, 0.55);
+        // Crisp stylized comic cloud bands
+        if (dir.y > 0.05) {
+          vec2 uv = dir.xz / (dir.y + 0.22) * 1.35;
+          float n = noise(uv * 1.9) * 0.65 + noise(uv * 4.2) * 0.35;
+          float cloudMask = smoothstep(0.56, 0.60, n) * smoothstep(0.05, 0.20, dir.y) * 0.65;
+          vec3 cloudCol = mix(uHorizonColor * 1.15, vec3(1.0, 0.98, 0.92), 0.72);
           sky = mix(sky, cloudCol, cloudMask);
         }
 
-        // Sun glow & crisp disc
+        // Crisp comic sun disc with hard golden ring halo
         float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-        float sunDisc = smoothstep(0.9965, 0.9988, sunDot) * uSunIntensity;
-        float sunGlow = pow(sunDot, 12.0) * 0.45 * uSunIntensity;
-        float sunWide = pow(sunDot, 3.0) * 0.22 * uSunIntensity;
-        sky += vec3(1.0, 0.72, 0.35) * sunWide;
-        sky += vec3(1.0, 0.85, 0.52) * sunGlow;
-        sky += vec3(1.0, 0.96, 0.82) * sunDisc * 1.6;
+        float sunDisc = smoothstep(0.9962, 0.9969, sunDot) * uSunIntensity;
+        float sunRing = smoothstep(0.990, 0.992, sunDot) * (1.0 - sunDisc) * 0.45 * uSunIntensity;
+        float sunWide = pow(sunDot, 5.0) * 0.22 * uSunIntensity;
+        sky += vec3(1.0, 0.78, 0.32) * sunWide;
+        sky += vec3(1.0, 0.88, 0.45) * sunRing;
+        sky += vec3(1.0, 0.97, 0.82) * sunDisc * 1.4;
 
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -625,11 +966,13 @@ export function createHarborWaterMaterial(): {
 } {
   const uniforms = { uTime: { value: 0 } };
   const material = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color('#0c4a6e'),
-    roughness: 0.14,
-    metalness: 0.1,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
+    color: new THREE.Color('#0284c7'),
+    emissive: new THREE.Color('#0369a1'),
+    emissiveIntensity: 0.18,
+    roughness: 0.18,
+    metalness: 0.08,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.15,
   });
 
   material.onBeforeCompile = (shader) => {
@@ -643,8 +986,8 @@ export function createHarborWaterMaterial(): {
       .replace(
         '#include <begin_vertex>',
         `#include <begin_vertex>
-         float wave1 = sin(position.x * 0.25 + uTime * 1.4) * 0.14;
-         float wave2 = cos(position.z * 0.3 + uTime * 1.1) * 0.12;
+         float wave1 = sin(position.x * 0.25 + uTime * 1.5) * 0.16;
+         float wave2 = cos(position.z * 0.3 + uTime * 1.15) * 0.14;
          transformed.y += wave1 + wave2;`
       );
   };

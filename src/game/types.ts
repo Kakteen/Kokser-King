@@ -263,9 +263,17 @@ export interface BenzieStoryChapter {
 export interface PlacedFurniturePlant {
   seedId: string;
   plantedAt: number;
-  growDurationSec: number;
+  growDurationSec: number; // Immer exakt 600s (normal) oder 900s (wertvoll/selten)
   yieldItemId: string;
   yieldQty: number;
+  harvestedAt?: number;
+}
+
+export interface PlacedFurnitureLastHarvest {
+  seedId: string;
+  fruitItemId: string;
+  qty: number;
+  harvestedAt: number;
 }
 
 export interface PlacedFurnitureItem {
@@ -276,7 +284,10 @@ export interface PlacedFurnitureItem {
   z: number;
   rotY: number;
   floor: number;
+  soilItemId?: string;
+  soilFilledAt?: number;
   plant?: PlacedFurniturePlant;
+  lastHarvest?: PlacedFurnitureLastHarvest;
 }
 
 export interface PlayerHouseState {
@@ -305,6 +316,7 @@ export interface InteractionTarget {
     | 'cartel_npc'
     | 'house'
     | 'shop'
+    | 'dealership'
     | 'house_exit'
     | 'house_pot'
     | 'house_mixer';
@@ -341,6 +353,7 @@ export interface GameState {
   upgrades: Record<string, number>;
   properties: Record<string, OwnedPropertyState>;
   houses: Record<string, PlayerHouseState>;
+  ownedVehicles?: import('./vehiclesData').OwnedVehicleRecord[];
   activeBatches: ActiveBatch[];
   orders: DynamicOrder[];
   completedMissionIds: string[];
@@ -398,13 +411,34 @@ export interface MinimapEntity {
     | 'atm'
     | 'cartel'
     | 'player_other'
-    | 'vehicle';
+    | 'vehicle'
+    | 'dealership';
   label?: string;
   owned?: boolean;
   houseUnlocked?: boolean;
   chasing?: boolean;
   investigating?: boolean;
   yaw?: number;
+}
+
+export interface NearbyPotOverlay {
+  instanceId: string;
+  potName: string;
+  screenX: number;
+  screenY: number;
+  hasSoil: boolean;
+  soilName?: string;
+  hasPlant: boolean;
+  plantName?: string;
+  fruitName?: string;
+  yieldQty?: number;
+  pct: number;
+  stageLabel: string;
+  remainingSec: number;
+  remainingText: string;
+  ready: boolean;
+  isOwner: boolean;
+  growDurationSec?: number;
 }
 
 export interface RuntimeHudSnapshot {
@@ -424,4 +458,5 @@ export interface RuntimeHudSnapshot {
   fps: number;
   houseFloor?: number;
   houseRoom?: string;
+  nearbyPotOverlay?: NearbyPotOverlay | null;
 }

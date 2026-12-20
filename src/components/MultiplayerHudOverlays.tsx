@@ -20,6 +20,7 @@ import type {
   WorldSummary,
   WorldVehicleState,
 } from '../game/multiplayerTypes';
+import { isVehicleAccessAllowed } from '../game/vehiclesData';
 
 interface ChatOverlayProps {
   messages: ChatMessageEntry[];
@@ -28,6 +29,8 @@ interface ChatOverlayProps {
   onSendMessage: (text: string) => void;
   cheatsEnabled: boolean;
   isAdmin: boolean;
+  isTouchMode?: boolean;
+  isCompactPhone?: boolean;
 }
 
 export const WorldChatBox: React.FC<ChatOverlayProps> = ({
@@ -37,6 +40,8 @@ export const WorldChatBox: React.FC<ChatOverlayProps> = ({
   onSendMessage,
   cheatsEnabled,
   isAdmin,
+  isTouchMode = false,
+  isCompactPhone = false,
 }) => {
   const [draft, setDraft] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -64,11 +69,19 @@ export const WorldChatBox: React.FC<ChatOverlayProps> = ({
   const recent = messages.slice(-6);
 
   return (
-    <div className="fixed bottom-48 left-4 z-20 w-80 max-w-[85vw]">
+    <div
+      className={`fixed z-20 ${
+        isTouchMode
+          ? isCompactPhone
+            ? 'left-3 top-36 w-56 max-w-[60vw]'
+            : 'left-4 top-44 w-72 max-w-[70vw]'
+          : 'bottom-48 left-4 w-80 max-w-[85vw]'
+      }`}
+    >
       {!open ? (
         <div className="flex flex-col gap-1">
-          {recent.length > 0 && (
-            <div className="pointer-events-none space-y-0.5 rounded-lg border border-white/10 bg-zinc-950/65 px-2.5 py-2 text-[11px]">
+          {recent.length > 0 && !(isTouchMode && isCompactPhone) && (
+            <div className="pointer-events-none space-y-0.5 rounded-lg border border-white/10 bg-zinc-950/75 px-2.5 py-2 text-[11px]">
               {recent.slice(-4).map((m) => (
                 <div key={m.id} className="truncate">
                   {m.role === 'system' ? (
@@ -85,10 +98,10 @@ export const WorldChatBox: React.FC<ChatOverlayProps> = ({
           )}
           <button
             onClick={onToggleOpen}
-            className="pointer-events-auto flex w-fit items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/80 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-zinc-900"
+            className="pointer-events-auto flex min-h-[36px] w-fit items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-950/85 px-2.5 py-1 text-[11px] font-semibold text-zinc-200 hover:bg-zinc-900"
           >
             <MessageSquare className="h-3.5 w-3.5 text-sky-400" />
-            Chat öffnen [T]
+            {isTouchMode ? 'Chat' : 'Chat öffnen [T]'}
           </button>
         </div>
       ) : (
@@ -428,8 +441,11 @@ interface MultiplayerTopBarProps {
   activeVehicle: WorldVehicleState | null;
   nearestVehicle: WorldVehicleState | null;
   nearestPlayer: RemotePlayerPresence | null;
+  currentUserId?: string;
+  isTouchMode?: boolean;
   onExitToLobby: () => void;
   onOpenFriends: () => void;
+  onTradeWithPlayer?: (player: RemotePlayerPresence) => void;
   onCheatAction?: (cmd: 'give_cash' | 'unlock_all' | 'clear_heat') => void;
 }
 
@@ -439,8 +455,11 @@ export const MultiplayerTopBar: React.FC<MultiplayerTopBarProps> = ({
   activeVehicle,
   nearestVehicle,
   nearestPlayer,
+  currentUserId = '',
+  isTouchMode = false,
   onExitToLobby,
   onOpenFriends,
+  onTradeWithPlayer,
   onCheatAction,
 }) => {
   const isAdmin = world.myRole === 'besitzer' || world.myRole === 'administrator';
@@ -493,10 +512,14 @@ export const MultiplayerTopBar: React.FC<MultiplayerTopBarProps> = ({
         </button>
       </div>
 
-      {/* Contextual Vehicle / Trade Prompts */}
-      {(activeVehicle || nearestVehicle || nearestPlayer) && (
-        <div className="pointer-events-none fixed bottom-44 left-1/2 z-20 flex -translate-x-1/2 gap-2">
-          {activeVehicle ? (
+      {/* Contextual Vehicle / Trade Prompts (keyboard badges hidden in touch mode; trade button clickable on touch) */}
+      {((!isTouchMode && (activeVehicle || nearestVehicle)) || (nearestPlayer && !activeVehicle)) && (
+        <div
+          className={`fixed left-1/2 z-20 flex -translate-x-1/2 gap-2 ${
+            isTouchMode ? 'bottom-28 pointer-events-auto' : 'bottom-44 pointer-events-none'
+          }`}
+        >
+          {!isTouchMode && activeVehicle ? (
             <div className="flex items-center gap-2 rounded-lg border border-sky-500/70 bg-zinc-950/90 px-3.5 py-1.5 text-xs text-white shadow-xl">
               <Car className="h-4 w-4 text-sky-400" />
               <span className="font-bold">{activeVehicle.name}</span>
@@ -505,28 +528,57 @@ export const MultiplayerTopBar: React.FC<MultiplayerTopBarProps> = ({
               </span>
               <span className="text-zinc-300">Aussteigen</span>
             </div>
-          ) : nearestVehicle ? (
-            <div className="flex items-center gap-2 rounded-lg border border-sky-500/70 bg-zinc-950/90 px-3.5 py-1.5 text-xs text-white shadow-xl">
-              <Car className="h-4 w-4 text-sky-400" />
-              <span className="font-bold">{nearestVehicle.name}</span>
-              <span className="font-mono-num rounded bg-sky-600 px-1.5 py-0.5 text-[10px] font-bold">
-                F
-              </span>
-              <span className="text-zinc-300">
-                {nearestVehicle.driverName ? `Besetzt (${nearestVehicle.driverName})` : 'Einsteigen'}
-              </span>
-            </div>
+          ) : !isTouchMode && nearestVehicle ? (
+            (() => {
+              const allowed = isVehicleAccessAllowed(nearestVehicle, currentUserId, Date.now());
+              return (
+                <div
+                  className={`flex items-center gap-2 rounded-lg border bg-zinc-950/90 px-3.5 py-1.5 text-xs text-white shadow-xl ${
+                    allowed ? 'border-emerald-500/70' : 'border-rose-500/80'
+                  }`}
+                >
+                  <Car className={`h-4 w-4 ${allowed ? 'text-emerald-400' : 'text-rose-400'}`} />
+                  <span className="font-bold">{nearestVehicle.name}</span>
+                  <span
+                    className={`font-mono-num rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                      allowed ? 'bg-emerald-600' : 'bg-rose-600'
+                    }`}
+                  >
+                    F
+                  </span>
+                  <span className={allowed ? 'text-zinc-300' : 'text-rose-300'}>
+                    {nearestVehicle.driverName
+                      ? `Besetzt (${nearestVehicle.driverName})`
+                      : allowed
+                        ? 'Einsteigen'
+                        : 'Verschlossen (nicht deins)'}
+                  </span>
+                </div>
+              );
+            })()
           ) : null}
 
           {nearestPlayer && !activeVehicle && (
-            <div className="flex items-center gap-2 rounded-lg border border-amber-500/70 bg-zinc-950/90 px-3.5 py-1.5 text-xs text-white shadow-xl">
-              <ArrowLeftRight className="h-4 w-4 text-amber-400" />
-              <span className="font-bold">{nearestPlayer.displayName}</span>
-              <span className="font-mono-num rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold">
-                G
-              </span>
-              <span className="text-zinc-300">Handeln</span>
-            </div>
+            isTouchMode && onTradeWithPlayer ? (
+              <button
+                type="button"
+                onClick={() => onTradeWithPlayer(nearestPlayer)}
+                className="flex min-h-[44px] items-center gap-2 rounded-lg border border-amber-500/80 bg-zinc-950/95 px-4 py-2 text-xs text-white shadow-xl active:scale-95"
+              >
+                <ArrowLeftRight className="h-4 w-4 text-amber-400" />
+                <span className="font-bold">{nearestPlayer.displayName}</span>
+                <span className="text-amber-300 font-semibold">Handeln</span>
+              </button>
+            ) : (
+              <div className="flex items-center gap-2 rounded-lg border border-amber-500/70 bg-zinc-950/90 px-3.5 py-1.5 text-xs text-white shadow-xl">
+                <ArrowLeftRight className="h-4 w-4 text-amber-400" />
+                <span className="font-bold">{nearestPlayer.displayName}</span>
+                <span className="font-mono-num rounded bg-amber-600 px-1.5 py-0.5 text-[10px] font-bold">
+                  G
+                </span>
+                <span className="text-zinc-300">Handeln</span>
+              </div>
+            )
           )}
         </div>
       )}
