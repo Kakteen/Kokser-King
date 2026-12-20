@@ -344,7 +344,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setSize(container.clientWidth, container.clientHeight);
@@ -396,8 +396,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     const sunLight = new THREE.DirectionalLight('#ffb347', 1.75);
     sunLight.position.set(-70, 24, -18);
     sunLight.castShadow = !isSoftwareGl;
-    sunLight.shadow.mapSize.width = 2048;
-    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.mapSize.width = 1024;
+    sunLight.shadow.mapSize.height = 1024;
     const shadowBound = 55;
     sunLight.shadow.camera.left = -shadowBound;
     sunLight.shadow.camera.right = shadowBound;
@@ -459,22 +459,23 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     quaySouth.position.set(0, 0.25, WORLD_HALF_SIZE + 0.9);
     cityWorldGroup.add(quaySouth);
 
-    // Asphalt Roads (glossy/specular sunset sheen, elevated slightly by +0.025 to prevent Z-fighting)
+    // Asphalt Roads (glossy/specular sunset sheen, robust polygon offset and Y layering to eliminate intersection z-fighting)
     for (const r of ROADS) {
       const roadTex = textures.asphalt.clone();
       roadTex.needsUpdate = true;
       roadTex.repeat.set(1, Math.max(2, Math.round(Math.max(r.w, r.d) / 14)));
+      const isCrossRoad = Math.abs(r.x) < 20 || Math.abs(r.z) < 20 || Math.abs(r.x - 96) < 10 || Math.abs(r.x + 96) < 10;
       const roadMat = new THREE.MeshStandardMaterial({
         map: roadTex,
         roughness: 0.32,
         metalness: 0.16,
         polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        polygonOffsetFactor: isCrossRoad ? -3 : -2,
+        polygonOffsetUnits: isCrossRoad ? -3 : -2,
       });
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(r.w, r.d), roadMat);
       mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(r.x, 0.025, r.z);
+      mesh.position.set(r.x, isCrossRoad ? 0.028 : 0.022, r.z);
       if (r.axis === 'x') {
         mesh.rotation.z = Math.PI / 2;
         mesh.geometry.dispose();
@@ -543,7 +544,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       roughness: 0.5,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
     });
     const crosswalkSpots: { x: number; z: number; w: number; d: number; rotY: number }[] = [
       { x: -7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
@@ -559,7 +561,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const cwMesh = new THREE.Mesh(new THREE.PlaneGeometry(cw.w, cw.d), cwMat);
       cwMesh.rotation.x = -Math.PI / 2;
       cwMesh.rotation.z = cw.rotY;
-      cwMesh.position.set(cw.x, 0.04, cw.z);
+      cwMesh.position.set(cw.x, 0.045, cw.z);
       cityWorldGroup.add(cwMesh);
     }
 
