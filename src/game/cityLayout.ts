@@ -1,8 +1,25 @@
 import { DISTRICTS, PROPERTIES, WORLD_HALF_SIZE, getDistrictAt } from './gameData';
 import { HOUSES } from './housesData';
+import { WORLD_SHOPS } from './shopsData';
 import { DEALERSHIP_WALL_COLLIDERS } from './vehiclesData';
 import { resolveRoundaboutObstacleCollisions } from './roundabouts';
 import { DistrictId, FactionId } from './types';
+
+export type BuildingStyle =
+  | 'brick'
+  | 'concrete'
+  | 'glass'
+  | 'industrial'
+  | 'warehouse'
+  | 'cartel'
+  | 'comic_cottage'
+  | 'comic_modern'
+  | 'comic_garage_home'
+  | 'comic_villa'
+  | 'comic_townhouse'
+  | 'comic_garden_home'
+  | 'comic_apartment'
+  | 'comic_corner_shop';
 
 export interface CityBuilding {
   id: string;
@@ -12,7 +29,7 @@ export interface CityBuilding {
   d: number;
   h: number;
   district: DistrictId;
-  style: 'brick' | 'concrete' | 'glass' | 'industrial' | 'warehouse' | 'cartel';
+  style: BuildingStyle;
   color: string;
   accentColor: string;
   hasNeon?: boolean;
@@ -154,8 +171,8 @@ const AMBIENT_BUILDINGS: CityBuilding[] = [
   // DOWNTOWN (x: -140..0, z: -280..0) — Warm Terracotta, Ochre & Teal Comic Palette
   // ====================================================================
   { id: 'b_dt_1', x: -24, z: -18, w: 16, d: 12, h: 12, district: 'downtown', style: 'brick', color: '#fb923c', accentColor: '#facc15', frontDir: 's' },
-  { id: 'b_dt_apotheke', x: -24, z: -33.5, w: 16, d: 10, h: 9.5, district: 'downtown', style: 'brick', color: '#fef3c7', accentColor: '#16a34a', hasNeon: true, frontDir: 'n' },
-  { id: 'b_dt_kiosk', x: -71, z: -60, w: 16, d: 12, h: 9, district: 'downtown', style: 'brick', color: '#f59e0b', accentColor: '#0ea5e9', hasNeon: true, frontDir: 's' },
+  { id: 'b_dt_apotheke', x: -24, z: -31.5, w: 16, d: 10, h: 9.5, district: 'downtown', style: 'brick', color: '#fef3c7', accentColor: '#16a34a', hasNeon: true, frontDir: 'n' },
+  { id: 'b_dt_kiosk', x: -71, z: -61.5, w: 16, d: 12, h: 9, district: 'downtown', style: 'brick', color: '#f59e0b', accentColor: '#0ea5e9', hasNeon: true, frontDir: 's' },
   { id: 'b_dt_arcade', x: -118, z: -24, w: 16, d: 16, h: 11, district: 'downtown', style: 'brick', color: '#f472b6', accentColor: '#22d3ee', hasNeon: true, frontDir: 'e' },
   { id: 'b_dt_lofts', x: -118, z: -75, w: 18, d: 18, h: 15, district: 'downtown', style: 'brick', color: '#e8795e', accentColor: '#facc15', frontDir: 's' },
   { id: 'b_dt_hotel', x: -71, z: -136, w: 20, d: 20, h: 18, district: 'downtown', style: 'concrete', color: '#fde68a', accentColor: '#ef4444', hasNeon: true, frontDir: 's' },
@@ -258,6 +275,41 @@ const AMBIENT_BUILDINGS: CityBuilding[] = [
   { id: 'b_benzie_barracks', x: 214, z: 200, w: 20, d: 18, h: 12, district: 'benzie_viertel', style: 'cartel', color: '#4c101b', accentColor: '#ef4444', hasNeon: true, faction: 'benzie', frontDir: 'n' },
   { id: 'b_benzie_cellar', x: 260, z: 200, w: 18, d: 18, h: 11, district: 'benzie_viertel', style: 'cartel', color: '#7f1d1d', accentColor: '#facc15', hasNeon: true, faction: 'benzie', frontDir: 'w' },
   { id: 'b_benzie_south', x: 165, z: 257, w: 20, d: 16, h: 12, district: 'benzie_viertel', style: 'cartel', color: '#6b1220', accentColor: '#ef4444', hasNeon: true, faction: 'benzie', frontDir: 'n' },
+
+  // ====================================================================
+  // NEW COMIC-3D HOUSES, VILLAS, TOWNHOUSES, APARTMENTS & CORNER SHOPS
+  // Placed strictly inside verified empty city blocks with >= 6m road clearance
+  // ====================================================================
+  // Vorstadt (Cottages & Garden Homes)
+  { id: 'b_comic_vor_cottage', x: -259, z: -256, w: 13, d: 12, h: 6.4, district: 'vorstadt', style: 'comic_cottage', color: '#fef08a', accentColor: '#ef4444', frontDir: 's' },
+  { id: 'b_comic_vor_garden', x: -214, z: -256, w: 15, d: 13, h: 6.8, district: 'vorstadt', style: 'comic_garden_home', color: '#bbf7d0', accentColor: '#ea580c', frontDir: 's' },
+  // Westside (Garage Home, Townhouse, Cottage, Corner Shop)
+  { id: 'b_comic_wes_garage', x: -259, z: 200, w: 14, d: 13, h: 7.2, district: 'westside', style: 'comic_garage_home', color: '#fed7aa', accentColor: '#0284c7', frontDir: 'e' },
+  { id: 'b_comic_wes_town', x: -214, z: 136, w: 16, d: 13, h: 10.5, district: 'westside', style: 'comic_townhouse', color: '#fb7185', accentColor: '#14b8a6', frontDir: 's' },
+  { id: 'b_comic_wes_cottage', x: -214, z: 256, w: 13, d: 12, h: 6.4, district: 'westside', style: 'comic_cottage', color: '#fde68a', accentColor: '#2563eb', frontDir: 'n' },
+  { id: 'b_comic_wes_shop', x: -165, z: 136, w: 15, d: 13, h: 9.8, district: 'westside', style: 'comic_corner_shop', color: '#fef3c7', accentColor: '#f97316', hasNeon: true, frontDir: 's' },
+  // Hafen (Townhouse, Apartment, Corner Shop, Modern Balcony)
+  { id: 'b_comic_haf_town', x: -118, z: 256, w: 16, d: 12, h: 10.8, district: 'hafen', style: 'comic_townhouse', color: '#bae6fd', accentColor: '#1d4ed8', frontDir: 'n' },
+  { id: 'b_comic_haf_apt', x: -71, z: 200, w: 18, d: 14, h: 14.2, district: 'hafen', style: 'comic_apartment', color: '#7dd3fc', accentColor: '#facc15', frontDir: 's' },
+  { id: 'b_comic_haf_shop', x: -71, z: 256, w: 15, d: 13, h: 9.6, district: 'hafen', style: 'comic_corner_shop', color: '#ccfbf1', accentColor: '#0284c7', hasNeon: true, frontDir: 'n' },
+  { id: 'b_comic_haf_mod', x: -23, z: 256, w: 14, d: 12, h: 8.6, district: 'hafen', style: 'comic_modern', color: '#e0f2fe', accentColor: '#0ea5e9', frontDir: 'n' },
+  // Geschäftsviertel (Apartment, Modern Balcony)
+  { id: 'b_comic_ges_apt', x: 23, z: -256, w: 16, d: 14, h: 15.8, district: 'geschaeftsviertel', style: 'comic_apartment', color: '#a5f3fc', accentColor: '#f59e0b', frontDir: 's' },
+  { id: 'b_comic_ges_mod', x: 71, z: -256, w: 16, d: 13, h: 9.2, district: 'geschaeftsviertel', style: 'comic_modern', color: '#f8fafc', accentColor: '#10b981', frontDir: 's' },
+  // Industrie (Corner Shop, Garage Home, Townhouse, Cottage)
+  { id: 'b_comic_ind_shop', x: 23, z: 200, w: 15, d: 13, h: 9.4, district: 'industrie', style: 'comic_corner_shop', color: '#ffedd5', accentColor: '#ea580c', hasNeon: true, frontDir: 's' },
+  { id: 'b_comic_ind_garage', x: 23, z: 256, w: 14, d: 12, h: 7.4, district: 'industrie', style: 'comic_garage_home', color: '#cbd5e1', accentColor: '#f97316', frontDir: 'n' },
+  { id: 'b_comic_ind_town', x: 71, z: 256, w: 16, d: 12, h: 10.2, district: 'industrie', style: 'comic_townhouse', color: '#fdba74', accentColor: '#b91c1c', frontDir: 'n' },
+  { id: 'b_comic_ind_cottage', x: 118, z: 256, w: 13, d: 12, h: 6.5, district: 'industrie', style: 'comic_cottage', color: '#fed7aa', accentColor: '#15803d', frontDir: 'n' },
+  // Luxusviertel (Two Grand Villas & Modern Balcony Residence)
+  { id: 'b_comic_lux_villa1', x: 165, z: -256, w: 18, d: 14, h: 9.6, district: 'luxusviertel', style: 'comic_villa', color: '#f8fafc', accentColor: '#a855f7', frontDir: 's' },
+  { id: 'b_comic_lux_villa2', x: 165, z: -136, w: 18, d: 14, h: 10.2, district: 'luxusviertel', style: 'comic_villa', color: '#fef9c3', accentColor: '#06b6d4', frontDir: 's' },
+  { id: 'b_comic_lux_mod', x: 214, z: -256, w: 15, d: 13, h: 9.4, district: 'luxusviertel', style: 'comic_modern', color: '#f3e8ff', accentColor: '#ec4899', frontDir: 's' },
+  // Benzie-Viertel (Multi-story Apartment, Garden Home, Corner Shop, Garage Home)
+  { id: 'b_comic_ben_apt', x: 165, z: 200, w: 17, d: 14, h: 13.8, district: 'benzie_viertel', style: 'comic_apartment', color: '#fecaca', accentColor: '#991b1b', frontDir: 's' },
+  { id: 'b_comic_ben_garden', x: 214, z: 136, w: 16, d: 14, h: 7.4, district: 'benzie_viertel', style: 'comic_garden_home', color: '#fef3c7', accentColor: '#b91c1c', frontDir: 's' },
+  { id: 'b_comic_ben_shop', x: 214, z: 256, w: 15, d: 13, h: 9.6, district: 'benzie_viertel', style: 'comic_corner_shop', color: '#fee2e2', accentColor: '#f59e0b', hasNeon: true, frontDir: 'n' },
+  { id: 'b_comic_ben_garage', x: 259, z: 256, w: 14, d: 12, h: 7.6, district: 'benzie_viertel', style: 'comic_garage_home', color: '#fca5a5', accentColor: '#7f1d1d', frontDir: 'n' },
 ];
 
 export const ALL_BUILDINGS: CityBuilding[] = [
@@ -317,6 +369,12 @@ export const BUILDING_COLLIDERS: PropCollider[] = [
     minZ: h.buildingCenter.z - h.buildingSize.d / 2 - 0.55,
     maxZ: h.buildingCenter.z + h.buildingSize.d / 2 + 0.55,
   })),
+  ...WORLD_SHOPS.map((s) => ({
+    minX: s.pos.x - 8.5,
+    maxX: s.pos.x + 8.5,
+    minZ: s.pos.z - 7.5,
+    maxZ: s.pos.z + 7.5,
+  })),
   ...SHIPPING_CONTAINERS.map((c) => {
     const hw = c.rotY === 0 ? 3.2 : 1.5;
     const hd = c.rotY === 0 ? 1.5 : 3.2;
@@ -352,6 +410,13 @@ export const CAMERA_OBSTACLE_BOXES: CameraObstacleBox[] = [
     minZ: h.buildingCenter.z - h.buildingSize.d / 2 - 0.15,
     maxZ: h.buildingCenter.z + h.buildingSize.d / 2 + 0.15,
     maxY: h.floors * h.floorHeight + 2.4,
+  })),
+  ...WORLD_SHOPS.map((s) => ({
+    minX: s.pos.x - 8.4,
+    maxX: s.pos.x + 8.4,
+    minZ: s.pos.z - 7.4,
+    maxZ: s.pos.z + 7.4,
+    maxY: 9.0,
   })),
   ...SHIPPING_CONTAINERS.map((c) => {
     const hw = c.rotY === 0 ? 3.2 : 1.5;
@@ -412,7 +477,7 @@ export const POLICE_PATROL_ROUTES: PolicePatrolRoute[] = [
       { x: 238, z: -232 },
       { x: 238, z: 46 },
       { x: 140, z: 46 },
-      { x: 140, z: -168 },
+      { x: 140, z: -232 },
     ],
   },
   {
@@ -420,9 +485,9 @@ export const POLICE_PATROL_ROUTES: PolicePatrolRoute[] = [
     isCar: false,
     waypoints: [
       { x: -10, z: -10 },
-      { x: -34, z: -10 },
-      { x: -34, z: -34 },
-      { x: -10, z: -34 },
+      { x: -38, z: -10 },
+      { x: -38, z: -38 },
+      { x: -10, z: -38 },
     ],
   },
   {

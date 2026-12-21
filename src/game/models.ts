@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { CityBuilding } from './cityLayout';
 import { PROPERTIES } from './gameData';
+import { ROUNDABOUT_FLARE_ALPHA } from './roundabouts';
 import {
   ProceduralTextures,
   addInkOutline,
@@ -795,6 +796,7 @@ export function createBuildingGroup(
     });
   }
 
+  const isComicCustom = b.style.startsWith('comic_');
   const isVorstadt = b.district === 'vorstadt';
   const isFinancial = b.district === 'geschaeftsviertel' && b.style === 'glass';
   const isIndustrial = b.district === 'industrie' || b.style === 'warehouse' || b.style === 'industrial';
@@ -803,6 +805,278 @@ export function createBuildingGroup(
   const baseRoofY = 0.62 + b.h;
   const shutterPalette = ['#1d4ed8', '#15803d', '#991b1b', '#334155', '#7c2d12'];
   const shutterCol = shutterPalette[Math.abs(Math.round(b.x + b.z)) % shutterPalette.length];
+
+  if (isComicCustom) {
+    // Dedicated oriented group so local +Z ALWAYS faces the street (frontDir)
+    const cg = new THREE.Group();
+    const isEW = b.frontDir === 'e' || b.frontDir === 'w';
+    const cw = isEW ? b.d : b.w;
+    const cd = isEW ? b.w : b.d;
+    cg.rotation.y = faceRot;
+    group.add(cg);
+
+    const comicDetail = new THREE.Group();
+    comicDetail.rotation.y = faceRot;
+    detailGroup.add(comicDetail);
+
+    const roofMat = new THREE.MeshToonMaterial({
+      color: b.accentColor || '#dc2626',
+      map: textures.roofTiles,
+      gradientMap: grad,
+    });
+    const accentMat = new THREE.MeshToonMaterial({
+      color: b.accentColor || '#0ea5e9',
+      gradientMap: grad,
+    });
+    const contrastWallMat = new THREE.MeshToonMaterial({
+      color: new THREE.Color(b.color).offsetHSL(0.08, 0.08, -0.04),
+      map: textures.stucco,
+      gradientMap: grad,
+    });
+    const roofY = 0.62 + b.h;
+
+    if (b.style === 'comic_cottage') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(cw, b.h, cd), mainMat);
+      body.position.y = 0.62 + b.h / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      addInkOutline(body, 22);
+      cg.add(body);
+      add3DCornerPilasters(cg, mats, cw, b.h, cd, 0.62, mats.trimWhite);
+      add3DHipRoof(cg, mats, { w: cw, d: cd, yBase: roofY, roofH: 3.4, roofMat });
+      add3DChimney(cg, mats, textures, cw * 0.24, roofY + 1.0, -cd * 0.16, 2.4);
+      add3DDormer(cg, mats, { x: 0, y: roofY + 1.15, z: cd * 0.26, roofMat, wallColor: b.color, glowMeshes: neonMeshes });
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, 0, 1, 2.4, 3.2, { shutters: true, shutterColor: shutterCol, flowerBox: true, skipGroundCenter: true });
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, Math.PI, 1, 2.4, 3.2, { shutters: true, shutterColor: shutterCol });
+      addFacadeWindows(cg, comicDetail, cd, b.h, cw / 2, Math.PI / 2, 1, 2.4, 3.2, { shutters: true, shutterColor: shutterCol });
+      addFacadeWindows(cg, comicDetail, cd, b.h, cw / 2, -Math.PI / 2, 1, 2.4, 3.2, { shutters: true, shutterColor: shutterCol });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, doorColor: b.accentColor, canopyColor: b.accentColor, withColumns: true, houseNumber: houseNum, glowMeshes: neonMeshes });
+      add3DYardProps(cg, mats, textures, { w: cw * 0.94, dFront: 2.35, zStart: cd / 2 + 0.15, fenceStyle: 'picket', hasMailbox: true, hasPathLamp: true, seed: 3, glowMeshes: neonMeshes });
+    } else if (b.style === 'comic_garden_home') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(cw, b.h, cd), mainMat);
+      body.position.y = 0.62 + b.h / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      addInkOutline(body, 22);
+      cg.add(body);
+      add3DHipRoof(cg, mats, { w: cw, d: cd, yBase: roofY, roofH: 3.1, roofMat });
+      add3DChimney(cg, mats, textures, -cw * 0.25, roofY + 0.9, -cd * 0.15, 2.2);
+      add3DBayWindow(cg, mats, { x: -cw / 2, y: 2.3, z: 0, rotY: -Math.PI / 2, wallColor: b.color, roofColor: b.accentColor, glowMeshes: neonMeshes });
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, 0, 1, 2.4, 3.2, { shutters: true, shutterColor: '#15803d', flowerBox: true, skipGroundCenter: true });
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, Math.PI, 1, 2.4, 3.2, { flowerBox: true });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, doorColor: '#7c2d12', canopyColor: b.accentColor, withColumns: true, houseNumber: houseNum, glowMeshes: neonMeshes });
+      // Covered timber garden terrace on front-right
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.8, 0.22, 2.8), mats.wood);
+      deck.position.set(0, 0.15, cd / 2 + 1.45);
+      deck.receiveShadow = true;
+      addInkOutline(deck, 26);
+      cg.add(deck);
+      add3DYardProps(cg, mats, textures, { w: cw * 0.95, dFront: 2.6, zStart: cd / 2 + 0.2, fenceStyle: 'hedge', hasMailbox: true, hasSeating: true, hasPathLamp: true, seed: 5, glowMeshes: neonMeshes });
+    } else if (b.style === 'comic_garage_home') {
+      // Main living volume on left (64% width) + integrated flush garage wing on right (36% width) so hitbox matches visual!
+      const houseW = cw * 0.64;
+      const garW = cw * 0.36;
+      const houseBody = new THREE.Mesh(new THREE.BoxGeometry(houseW, b.h, cd), mainMat);
+      houseBody.position.set(-cw / 2 + houseW / 2, 0.62 + b.h / 2, 0);
+      houseBody.castShadow = true;
+      houseBody.receiveShadow = true;
+      addInkOutline(houseBody, 22);
+      cg.add(houseBody);
+      const roofGroup = new THREE.Group();
+      roofGroup.position.x = -cw / 2 + houseW / 2;
+      add3DHipRoof(roofGroup, mats, { w: houseW, d: cd, yBase: roofY, roofH: 3.1, roofMat });
+      cg.add(roofGroup);
+      add3DEntranceDoor(cg, comicDetail, mats, { x: -cw / 2 + houseW / 2, y: 0.62, z: cd / 2, doorColor: b.accentColor, canopyColor: b.accentColor, withColumns: true, houseNumber: houseNum, glowMeshes: neonMeshes });
+      add3DGarage(cg, mats, textures, { x: cw / 2 - garW / 2, z: 0, w: garW, h: Math.min(3.5, b.h * 0.65), d: cd * 0.94, wallColor: b.color, roofColor: b.accentColor, glowMeshes: neonMeshes });
+    } else if (b.style === 'comic_modern') {
+      const lowerH = b.h * 0.52;
+      const upperH = b.h * 0.48;
+      const lower = new THREE.Mesh(new THREE.BoxGeometry(cw, lowerH, cd), mainMat);
+      lower.position.y = 0.62 + lowerH / 2;
+      lower.castShadow = true;
+      lower.receiveShadow = true;
+      addInkOutline(lower, 22);
+      cg.add(lower);
+      const upper = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.78, upperH, cd * 0.76), contrastWallMat);
+      upper.position.set(-cw * 0.08, 0.62 + lowerH + upperH / 2, -cd * 0.06);
+      upper.castShadow = true;
+      addInkOutline(upper, 22);
+      cg.add(upper);
+      const slab = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.55, 0.28, cd + 0.55), accentMat);
+      slab.position.y = 0.62 + lowerH;
+      addInkOutline(slab, 24);
+      cg.add(slab);
+      const topSlab = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.84, 0.3, cd * 0.82), accentMat);
+      topSlab.position.set(-cw * 0.08, roofY + 0.1, -cd * 0.06);
+      addInkOutline(topSlab, 24);
+      cg.add(topSlab);
+      add3DBalcony(cg, comicDetail, mats, { x: -cw * 0.06, y: 0.62 + lowerH + 0.14, z: cd * 0.38, w: Math.min(5.6, cw * 0.58), d: 1.45, railStyle: 'glass', withRoof: true, roofColor: '#0f172a', withPlanter: true, glowMeshes: neonMeshes });
+      addFacadeWindows(cg, comicDetail, cw, lowerH, cd / 2, 0, 1, 2.35, 3.0, { w: 2.2, h: 2.1, coolOnly: true, skipGroundCenter: true, frameMat: mats.darkMetal });
+      addFacadeWindows(cg, comicDetail, cw * 0.76, upperH, cd * 0.32, Math.PI, 1, 0.62 + lowerH + 1.8, 3.0, { w: 1.9, h: 1.8, frameMat: mats.darkMetal });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, doorColor: '#0f172a', canopyColor: b.accentColor, withColumns: false, houseNumber: houseNum, glowMeshes: neonMeshes });
+      add3DYardProps(cg, mats, textures, { w: cw * 0.9, dFront: 2.1, zStart: cd / 2 + 0.15, fenceStyle: 'hedge', hasPathLamp: true, seed: 2, glowMeshes: neonMeshes });
+    } else if (b.style === 'comic_villa') {
+      const centerW = cw * 0.56;
+      const wingW = cw * 0.22;
+      const center = new THREE.Mesh(new THREE.BoxGeometry(centerW, b.h, cd), mainMat);
+      center.position.y = 0.62 + b.h / 2;
+      center.castShadow = true;
+      center.receiveShadow = true;
+      addInkOutline(center, 22);
+      cg.add(center);
+      for (const s of [-1, 1]) {
+        const wingH = b.h * 0.74;
+        const wing = new THREE.Mesh(new THREE.BoxGeometry(wingW, wingH, cd * 0.86), mainMat);
+        wing.position.set(s * (centerW / 2 + wingW / 2), 0.62 + wingH / 2, -cd * 0.05);
+        wing.castShadow = true;
+        addInkOutline(wing, 22);
+        cg.add(wing);
+        const cap = new THREE.Mesh(new THREE.BoxGeometry(wingW + 0.4, 0.3, cd * 0.9), mats.trimGold);
+        cap.position.set(s * (centerW / 2 + wingW / 2), 0.62 + wingH, -cd * 0.05);
+        addInkOutline(cap, 24);
+        cg.add(cap);
+      }
+      add3DHipRoof(cg, mats, { w: centerW, d: cd, yBase: roofY, roofH: 3.1, roofMat, fasciaColor: '#facc15' });
+      add3DBalcony(cg, comicDetail, mats, { x: 0, y: 0.62 + b.h * 0.52, z: cd / 2, w: centerW * 0.78, d: 1.5, railStyle: 'glass', withPlanter: true, withSupports: true, glowMeshes: neonMeshes });
+      addFacadeWindows(cg, comicDetail, centerW, b.h, cd / 2, 0, 2, 2.5, 3.8, { w: 1.8, h: 2.0, skipGroundCenter: true, frameMat: mats.trimGold });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, w: 2.2, h: 2.95, doorColor: '#78350f', canopyColor: '#1e1b4b', withColumns: true, houseNumber: houseNum, glowMeshes: neonMeshes });
+      // Decorative pool strip on front garden
+      const pool = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.44, 0.16, 1.85), new THREE.MeshStandardMaterial({ color: '#06b6d4', emissive: '#0284c7', emissiveIntensity: 0.35, roughness: 0.15 }));
+      pool.position.set(-cw * 0.24, 0.16, cd / 2 + 1.45);
+      addInkOutline(pool, 26);
+      cg.add(pool);
+      add3DYardProps(cg, mats, textures, { w: cw * 0.94, dFront: 2.4, zStart: cd / 2 + 0.18, fenceStyle: 'stone', hasPathLamp: true, seed: 8, glowMeshes: neonMeshes });
+    } else if (b.style === 'comic_townhouse') {
+      // Twin contrasting European rowhouses side by side
+      const halfW = cw / 2;
+      for (let t = 0; t < 2; t++) {
+        const tx = t === 0 ? -halfW / 2 : halfW / 2;
+        const th = t === 0 ? b.h : b.h - 1.2;
+        const tMat = t === 0 ? mainMat : contrastWallMat;
+        const tBody = new THREE.Mesh(new THREE.BoxGeometry(halfW - 0.12, th, cd), tMat);
+        tBody.position.set(tx, 0.62 + th / 2, 0);
+        tBody.castShadow = true;
+        tBody.receiveShadow = true;
+        addInkOutline(tBody, 22);
+        cg.add(tBody);
+        // Stepped gable crown
+        const g1 = new THREE.Mesh(new THREE.BoxGeometry(halfW - 0.08, 0.9, cd * 0.92), accentMat);
+        g1.position.set(tx, 0.62 + th + 0.45, 0);
+        const g2 = new THREE.Mesh(new THREE.BoxGeometry(halfW * 0.56, 0.9, cd * 0.92), accentMat);
+        g2.position.set(tx, 0.62 + th + 1.25, 0);
+        addInkOutline(g1, 24);
+        addInkOutline(g2, 24);
+        cg.add(g1, g2);
+        add3DEntranceDoor(cg, comicDetail, mats, { x: tx, y: 0.62, z: cd / 2, doorColor: t === 0 ? '#1e3a8a' : '#7c2d12', canopyColor: b.accentColor, withColumns: false, houseNumber: String(Number(houseNum) + t), glowMeshes: neonMeshes });
+        const winWrap = new THREE.Group();
+        winWrap.position.x = tx;
+        const winDetailWrap = new THREE.Group();
+        winDetailWrap.position.x = tx;
+        cg.add(winWrap);
+        comicDetail.add(winDetailWrap);
+        addFacadeWindows(winWrap, winDetailWrap, halfW - 0.6, th, cd / 2, 0, Math.min(2, Math.floor((th - 2) / 3.2)), 4.6, 3.2, { shutters: true, shutterColor: t === 0 ? '#0f172a' : '#15803d', flowerBox: true });
+      }
+    } else if (b.style === 'comic_apartment') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(cw, b.h, cd), mainMat);
+      body.position.y = 0.62 + b.h / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      addInkOutline(body, 22);
+      cg.add(body);
+      add3DCornerPilasters(cg, mats, cw, b.h, cd, 0.62, mats.trimWhite);
+      const bandCount = Math.max(2, Math.floor(b.h / 3.6));
+      for (let fl = 1; fl <= bandCount; fl++) {
+        const fy = 0.62 + fl * 3.4;
+        if (fy > roofY + 0.2) break;
+        const band = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.42, 0.24, cd + 0.42), accentMat);
+        band.position.y = fy;
+        addInkOutline(band, 26);
+        cg.add(band);
+      }
+      const penthouse = new THREE.Mesh(new THREE.BoxGeometry(cw * 0.6, 2.2, cd * 0.6), contrastWallMat);
+      penthouse.position.y = roofY + 1.1;
+      penthouse.castShadow = true;
+      addInkOutline(penthouse, 22);
+      cg.add(penthouse);
+      const flCount = Math.max(2, Math.floor((b.h - 2.0) / 3.4));
+      for (let bf = 0; bf < Math.min(3, flCount); bf++) {
+        add3DBalcony(cg, comicDetail, mats, {
+          x: bf % 2 === 0 ? -cw * 0.2 : cw * 0.2,
+          y: 4.02 + bf * 3.4,
+          z: cd / 2,
+          w: Math.min(4.0, cw * 0.34),
+          d: 1.32,
+          railStyle: 'glass',
+          withPlanter: true,
+          flowerSeed: bf + 1,
+          glowMeshes: neonMeshes,
+        });
+      }
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, 0, flCount, 4.7, 3.4, { flowerBox: true });
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, Math.PI, flCount, 4.7, 3.4, { shutters: true, shutterColor: shutterCol });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, w: 2.6, h: 2.95, doorColor: '#0f172a', canopyColor: b.accentColor, withColumns: true, houseNumber: houseNum, glowMeshes: neonMeshes });
+      add3DAcUnit(comicDetail, mats, cw * 0.28, roofY + 0.4, -cd * 0.22);
+    } else if (b.style === 'comic_corner_shop') {
+      const body = new THREE.Mesh(new THREE.BoxGeometry(cw, b.h, cd), mainMat);
+      body.position.y = 0.62 + b.h / 2;
+      body.castShadow = true;
+      body.receiveShadow = true;
+      addInkOutline(body, 22);
+      cg.add(body);
+      add3DCornerPilasters(cg, mats, cw, b.h, cd, 0.62, mats.trimCream);
+      const cornice = new THREE.Mesh(new THREE.BoxGeometry(cw + 0.65, 0.48, cd + 0.65), accentMat);
+      cornice.position.y = roofY + 0.14;
+      addInkOutline(cornice, 24);
+      cg.add(cornice);
+      // Bright striped wrap-around awning on front face
+      const awningW = cw * 0.9;
+      const stripes = 7;
+      const sw = awningW / stripes;
+      for (let s = 0; s < stripes; s++) {
+        const seg = new THREE.Mesh(
+          new THREE.BoxGeometry(sw, 0.24, 1.85),
+          s % 2 === 0 ? accentMat : mats.trimCream
+        );
+        seg.position.set(-awningW / 2 + (s + 0.5) * sw, 3.72, cd / 2 + 0.85);
+        seg.rotation.x = 0.22;
+        seg.castShadow = true;
+        addInkOutline(seg, 26);
+        cg.add(seg);
+      }
+      const shopWin = new THREE.Mesh(
+        new THREE.BoxGeometry(cw * 0.78, 2.55, 0.18),
+        new THREE.MeshToonMaterial({
+          map: textures.shopInterior,
+          emissive: '#fef3c7',
+          emissiveMap: textures.shopInterior,
+          emissiveIntensity: 0.65,
+          gradientMap: grad,
+        })
+      );
+      shopWin.position.set(0, 1.98, cd / 2 + 0.08);
+      cg.add(shopWin);
+      neonMeshes.push(shopWin);
+      const upperFl = Math.max(1, Math.floor((b.h - 3.6) / 3.3));
+      addFacadeWindows(cg, comicDetail, cw, b.h, cd / 2, 0, upperFl, 5.4, 3.3, { shutters: true, shutterColor: b.accentColor, flowerBox: true });
+      addFacadeWindows(cg, comicDetail, cd, b.h, cw / 2, Math.PI / 2, upperFl, 5.4, 3.3, { shutters: true, shutterColor: b.accentColor });
+      add3DEntranceDoor(cg, comicDetail, mats, { x: 0, y: 0.62, z: cd / 2, doorColor: b.accentColor, withCanopy: false, houseNumber: houseNum, glowMeshes: neonMeshes });
+      // Sidewalk café bistro table outside shop
+      const tTop = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.08, 12), mats.trimCream);
+      tTop.position.set(-cw * 0.28, 0.82, cd / 2 + 1.55);
+      const tLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.14, 0.82, 8), mats.darkMetal);
+      tLeg.position.set(-cw * 0.28, 0.41, cd / 2 + 1.55);
+      const umb = new THREE.Mesh(new THREE.ConeGeometry(1.15, 0.5, 8), accentMat);
+      umb.position.set(-cw * 0.28, 2.35, cd / 2 + 1.55);
+      const uPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.65, 6), mats.darkMetal);
+      uPole.position.set(-cw * 0.28, 1.55, cd / 2 + 1.55);
+      addInkOutline(umb, 26);
+      cg.add(tTop, tLeg, uPole, umb);
+    }
+
+    mergeStaticGroupByMaterial(group, new Set([detailGroup]));
+    mergeStaticGroupByMaterial(detailGroup);
+    return { group, neonMeshes, detailGroup };
+  }
 
   if (isFinancial) {
     // A. Financial District Stepped Skyscraper with protruding fins, sky-balconies & grand lobby
@@ -2461,13 +2735,13 @@ export function createRoundabout(
   });
   const armAngles = [0, Math.PI / 2, Math.PI, -Math.PI / 2];
   const armEnd = roadOuterRadius + 4.4;
-  const flareAlpha = 0.39;
+  const flareAlpha = ROUNDABOUT_FLARE_ALPHA;
   const armFlareShape = new THREE.Shape();
   armFlareShape.absarc(0, 0, roadOuterRadius, flareAlpha, -flareAlpha, true);
   armFlareShape.lineTo(armEnd, -4.5);
   armFlareShape.lineTo(armEnd, 4.5);
   armFlareShape.closePath();
-  const armFlareGeo = new THREE.ShapeGeometry(armFlareShape, 10);
+  const armFlareGeo = new THREE.ShapeGeometry(armFlareShape, 12);
   armFlareGeo.rotateX(-Math.PI / 2);
   const flareUv = armFlareGeo.attributes.uv;
   if (flareUv) {
@@ -2485,7 +2759,7 @@ export function createRoundabout(
     group.add(flare);
   }
 
-  // 2. Circular Roundabout Asphalt Ring with baked CCW markings, edge lines & yield guides
+  // 2. Circular Roundabout Asphalt Ring with baked CCW markings, edge lines & shark-teeth yield guides
   const rbRoadMat = new THREE.MeshStandardMaterial({
     map: textures.roundaboutAsphalt,
     roughness: 0.34,
@@ -2496,22 +2770,22 @@ export function createRoundabout(
   });
   const roadDisk = new THREE.Mesh(new THREE.CircleGeometry(roadOuterRadius, 64), rbRoadMat);
   roadDisk.rotation.x = -Math.PI / 2;
-  roadDisk.position.y = 0.03;
+  roadDisk.position.y = 0.032;
   roadDisk.receiveShadow = true;
   group.add(roadDisk);
 
-  // 3. Curved Outer Sidewalk Corners & Raised Granite Curbs (4 diagonal quadrants)
+  // 3. Curved Outer Sidewalk Corners & Raised Granite Curbs (4 diagonal quadrants aligned to flareAlpha)
   const sidewalkMat = new THREE.MeshStandardMaterial({
     map: textures.sidewalk,
     roughness: 0.85,
     metalness: 0.05,
   });
   const outerCurbMat = new THREE.MeshToonMaterial({ color: '#64748b', gradientMap: grad });
-  const quadSpan = Math.PI / 2 - 0.78;
+  const quadSpan = Math.PI / 2 - flareAlpha * 2;
   for (let q = 0; q < 4; q++) {
-    const startA = q * (Math.PI / 2) + 0.39;
+    const startA = q * (Math.PI / 2) + flareAlpha;
     const cornerSidewalk = new THREE.Mesh(
-      new THREE.RingGeometry(roadOuterRadius, curbOuterRadius + 0.5, 18, 1, startA, quadSpan),
+      new THREE.RingGeometry(roadOuterRadius, curbOuterRadius + 0.55, 18, 1, startA, quadSpan),
       sidewalkMat
     );
     cornerSidewalk.rotation.x = -Math.PI / 2;
@@ -2610,8 +2884,8 @@ export function createRoundabout(
     // Roundabout + Yield signpost on the right-hand incoming sidewalk corner
     // In local arm coords (+X is outward along arm): traffic arriving toward center enters along -X
     // so right-hand sidewalk for incoming traffic is at z = -5.25 (after rotating by ang)
-    const signX = roadOuterRadius + 1.45;
-    const signZ = -5.25;
+    const signX = roadOuterRadius + 1.55;
+    const signZ = -5.45;
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.95, 8), postMetalMat);
     post.position.set(signX, 1.47, signZ);
     post.castShadow = true;

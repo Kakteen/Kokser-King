@@ -16,7 +16,11 @@ import {
   resolveCircleCollisions,
   resolvePlayerMovement,
 } from './cityLayout';
-import { buildNonOverlappingRoadLayout } from './roadGeometry';
+import {
+  buildNonOverlappingRoadLayout,
+  buildRaisedSidewalkLayout,
+  buildStreetMarkingLayout,
+} from './roadGeometry';
 import {
   ROUNDABOUTS,
   type CompiledWaypoint,
@@ -546,55 +550,55 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       }
     }
 
-    // Raised Sidewalk Curbs along the primary avenues (segmented cleanly around N-S streets & roundabouts, merged)
-    const curbMat = new THREE.MeshStandardMaterial({ color: '#57534e', roughness: 0.85, metalness: 0.05 });
+    // Raised Sidewalks, Granite Curbs & Dropped Crosswalk Ramps along ALL roads (zero overlap, merged into 3 draw calls)
+    const sidewalkLayout = buildRaisedSidewalkLayout(ROADS, ROUNDABOUTS);
+    const slabTileTex = textures.sidewalk.clone();
+    slabTileTex.repeat.set(1, 1);
+    slabTileTex.wrapS = THREE.RepeatWrapping;
+    slabTileTex.wrapT = THREE.RepeatWrapping;
+    slabTileTex.needsUpdate = true;
+
+    const sidewalkSlabMat = new THREE.MeshStandardMaterial({
+      map: slabTileTex,
+      color: '#ded8ce',
+      roughness: 0.90,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const slabGeos: THREE.BufferGeometry[] = [];
+    for (const s of sidewalkLayout.slabs) {
+      const sg = new THREE.BoxGeometry(s.w, 0.06, s.d);
+      const uv = sg.attributes.uv;
+      const repU = Math.max(0.5, s.w / 2.6);
+      const repV = Math.max(0.5, s.d / 2.6);
+      const norm = sg.attributes.normal;
+      for (let i = 0; i < uv.count; i++) {
+        if (Math.abs(norm.getY(i)) > 0.5) {
+          uv.setXY(i, uv.getX(i) * repU, uv.getY(i) * repV);
+        }
+      }
+      uv.needsUpdate = true;
+      sg.translate(s.x, 0.03, s.z);
+      slabGeos.push(sg);
+    }
+    if (slabGeos.length > 0) {
+      const mergedSlabs = mergeGeometries(slabGeos, false);
+      for (const g of slabGeos) g.dispose();
+      if (mergedSlabs) {
+        const slabMesh = new THREE.Mesh(mergedSlabs, sidewalkSlabMat);
+        slabMesh.receiveShadow = true;
+        cityWorldGroup.add(slabMesh);
+      }
+    }
+
+    const curbMat = new THREE.MeshStandardMaterial({ color: '#78716c', roughness: 0.78, metalness: 0.06 });
     const curbGeos: THREE.BufferGeometry[] = [];
-    const nsRoadGaps: { x: number; hw: number }[] = [
-      { x: -238, hw: 4.5 },
-      { x: -190, hw: 4.5 },
-      { x: -140, hw: 5.0 },
-      { x: -96, hw: 4.5 },
-      { x: -46, hw: 4.5 },
-      { x: 0, hw: 6.5 },
-      { x: 46, hw: 4.5 },
-      { x: 96, hw: 4.5 },
-      { x: 140, hw: 5.0 },
-      { x: 190, hw: 4.5 },
-      { x: 238, hw: 4.5 },
-    ];
-    for (const cz of [-41.4, -50.6, 41.4, 50.6, -99.4, -108.6, 99.4, 108.6]) {
-      const blockedRanges: [number, number][] = nsRoadGaps.map((g) => [g.x - g.hw - 0.15, g.x + g.hw + 0.15]);
-      for (const rb of ROUNDABOUTS) {
-        if (Math.abs(cz - rb.z) < 6.0) {
-          blockedRanges.push([rb.x - (rb.roadOuterRadius + 0.4), rb.x + (rb.roadOuterRadius + 0.4)]);
-        }
-      }
-      blockedRanges.sort((a, b) => a[0] - b[0]);
-      const merged: [number, number][] = [];
-      for (const r of blockedRanges) {
-        const last = merged[merged.length - 1];
-        if (!last || r[0] > last[1]) {
-          merged.push([r[0], r[1]]);
-        } else {
-          last[1] = Math.max(last[1], r[1]);
-        }
-      }
-      let cursorX = -272;
-      for (const [bStart, bEnd] of merged) {
-        const segLen = bStart - cursorX;
-        if (segLen > 0.6) {
-          const cg = new THREE.BoxGeometry(segLen, 0.14, 0.35);
-          cg.translate(cursorX + segLen / 2, 0.07, cz);
-          curbGeos.push(cg);
-        }
-        cursorX = Math.max(cursorX, bEnd);
-      }
-      if (272 - cursorX > 0.6) {
-        const segLen = 272 - cursorX;
-        const cg = new THREE.BoxGeometry(segLen, 0.14, 0.35);
-        cg.translate(cursorX + segLen / 2, 0.07, cz);
-        curbGeos.push(cg);
-      }
+    for (const c of sidewalkLayout.curbs) {
+      const cg = new THREE.BoxGeometry(c.w, 0.105, c.d);
+      cg.translate(c.x, 0.0525, c.z);
+      curbGeos.push(cg);
     }
     if (curbGeos.length > 0) {
       const mergedCurbs = mergeGeometries(curbGeos, false);
@@ -606,7 +610,25 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       }
     }
 
-    // Zebra Crosswalks at key standard intersections (merged into 1 draw call)
+    const rampMat = new THREE.MeshStandardMaterial({ color: '#a8a29e', roughness: 0.82, metalness: 0.04 });
+    const rampGeos: THREE.BufferGeometry[] = [];
+    for (const r of sidewalkLayout.curbRamps) {
+      const rg = new THREE.BoxGeometry(r.w, 0.048, r.d);
+      rg.translate(r.x, 0.024, r.z);
+      rampGeos.push(rg);
+    }
+    if (rampGeos.length > 0) {
+      const mergedRamps = mergeGeometries(rampGeos, false);
+      for (const g of rampGeos) g.dispose();
+      if (mergedRamps) {
+        const rampMesh = new THREE.Mesh(mergedRamps, rampMat);
+        rampMesh.receiveShadow = true;
+        cityWorldGroup.add(rampMesh);
+      }
+    }
+
+    // Zebra Crosswalks & White Stop Lines at all major intersections (merged into 2 draw calls)
+    const markings = buildStreetMarkingLayout(ROADS, ROUNDABOUTS);
     const cwMat = new THREE.MeshStandardMaterial({
       map: textures.crosswalk,
       transparent: true,
@@ -616,21 +638,15 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       polygonOffsetFactor: -4,
       polygonOffsetUnits: -4,
     });
-    const crosswalkSpots: { x: number; z: number; w: number; d: number; rotY: number }[] = [
-      { x: -7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
-      { x: 7, z: -46, w: 3.4, d: 8.6, rotY: 0 },
-      { x: -133, z: -46, w: 3.4, d: 8.6, rotY: 0 },
-      { x: 133, z: -46, w: 3.4, d: 8.6, rotY: 0 },
-      { x: 0, z: -7.5, w: 11.4, d: 3.4, rotY: 0 },
-      { x: 0, z: 7.5, w: 11.4, d: 3.4, rotY: 0 },
-      { x: -140, z: -7.5, w: 9.4, d: 3.4, rotY: 0 },
-      { x: 140, z: 7.5, w: 9.4, d: 3.4, rotY: 0 },
-    ];
     const cwGeos: THREE.BufferGeometry[] = [];
-    for (const cw of crosswalkSpots) {
-      const g = new THREE.PlaneGeometry(cw.w, cw.d);
+    for (const cw of markings.crosswalks) {
+      // Crosswalk canvas stripes elongate along V and repeat across U
+      const isEwRoad = cw.axis === 'x';
+      const g = isEwRoad ? new THREE.PlaneGeometry(cw.d, cw.w) : new THREE.PlaneGeometry(cw.w, cw.d);
       g.applyMatrix4(_rotXNeg90);
-      if (cw.rotY !== 0) g.rotateY(cw.rotY);
+      if (isEwRoad) {
+        g.applyMatrix4(_rotYPos90);
+      }
       g.translate(cw.x, 0.048, cw.z);
       cwGeos.push(g);
     }
@@ -639,6 +655,28 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       for (const g of cwGeos) g.dispose();
       if (mergedCw) {
         cityWorldGroup.add(new THREE.Mesh(mergedCw, cwMat));
+      }
+    }
+
+    const stopLineMat = new THREE.MeshStandardMaterial({
+      color: '#fefce8',
+      roughness: 0.45,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    const stopGeos: THREE.BufferGeometry[] = [];
+    for (const sl of markings.stopLines) {
+      const g = new THREE.PlaneGeometry(sl.w, sl.d);
+      g.applyMatrix4(_rotXNeg90);
+      g.translate(sl.x, 0.047, sl.z);
+      stopGeos.push(g);
+    }
+    if (stopGeos.length > 0) {
+      const mergedStop = mergeGeometries(stopGeos, false);
+      for (const g of stopGeos) g.dispose();
+      if (mergedStop) {
+        cityWorldGroup.add(new THREE.Mesh(mergedStop, stopLineMat));
       }
     }
 
@@ -731,12 +769,13 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     cityWorldGroup.add(createWaterTower(-72, -88, textures.waterTower));
     cityWorldGroup.add(createWaterTower(86, 178, textures.waterTower));
 
+    // Utility poles aligned cleanly along the curb-side strip so central walking lanes stay open
     const poleCoords: [number, number][] = [
-      [-12, -41.2], [-26, -41.2], [-66, -41.2], [-80, -41.2],
-      [-12, -50.8], [-26, -50.8], [-66, -50.8], [-80, -50.8],
-      [14, -41.2], [28, -41.2], [66, -41.2], [116, -41.2],
-      [-154, -41.2], [-170, -41.2], [-244, -41.2],
-      [154, -41.2], [202, -41.2], [154, 41.2], [212, 41.2], [244, 41.2],
+      [-14, -40.95], [-26, -40.95], [-66, -40.95], [-80, -40.95],
+      [-14, -51.05], [-26, -51.05], [-66, -51.05], [-80, -51.05],
+      [14, -40.95], [28, -40.95], [66, -40.95], [116, -40.95],
+      [-154, -40.95], [-170, -40.95], [-244, -40.95],
+      [154, -40.95], [202, -40.95], [154, 40.95], [212, 40.95], [244, 40.95],
     ];
     for (const [px, pz] of poleCoords) {
       cityWorldGroup.add(createUtilityPole(px, pz));
@@ -773,50 +812,50 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       cityWorldGroup.add(createMarketStall(mx, mz, mRot, cA, cB, textures.comicGradient));
     }
 
-    // 7d. Dynamic Traffic Lights at standard non-roundabout crossings
+    // 7d. Dynamic Traffic Lights on sidewalk curb corners at standard non-roundabout crossings
     const trafficLights: TrafficLightRig[] = [
-      createTrafficLight(0, -40, 0),
-      createTrafficLight(0, -52, Math.PI),
-      createTrafficLight(0, 40, Math.PI),
-      createTrafficLight(0, 52, 0),
-      createTrafficLight(96, -40, 0),
-      createTrafficLight(-96, -40, 0),
+      createTrafficLight(7.2, -40.95, 0),
+      createTrafficLight(-7.2, -51.05, Math.PI),
+      createTrafficLight(-7.2, 40.95, Math.PI),
+      createTrafficLight(7.2, 51.05, 0),
+      createTrafficLight(101.05, -40.95, 0),
+      createTrafficLight(-90.95, -40.95, 0),
     ];
     for (const tl of trafficLights) {
       cityWorldGroup.add(tl.group);
     }
     let trafficLightTimer = 0;
 
-    // 7e. Modern Glass Bus Stops along Avenues
-    cityWorldGroup.add(createBusStop(-32, -40.6, 0));
-    cityWorldGroup.add(createBusStop(-170, -40.6, 0));
-    cityWorldGroup.add(createBusStop(-170, 51.4, Math.PI));
-    cityWorldGroup.add(createBusStop(32, -40.6, 0));
-    cityWorldGroup.add(createBusStop(-32, 51.4, Math.PI));
-    cityWorldGroup.add(createBusStop(170, -40.6, 0));
+    // 7e. Modern Glass Bus Stops neatly against building edge along Avenues (walking lane clear)
+    cityWorldGroup.add(createBusStop(-32, -38.85, 0));
+    cityWorldGroup.add(createBusStop(-170, -38.85, 0));
+    cityWorldGroup.add(createBusStop(-170, 53.05, Math.PI));
+    cityWorldGroup.add(createBusStop(32, -38.85, 0));
+    cityWorldGroup.add(createBusStop(-32, 53.05, Math.PI));
+    cityWorldGroup.add(createBusStop(170, -38.85, 0));
 
-    // 7f. Cast-Iron Municipal Fire Hydrants
-    cityWorldGroup.add(createFireHydrant(-28, -41.2));
-    cityWorldGroup.add(createFireHydrant(-74, -41.2));
-    cityWorldGroup.add(createFireHydrant(-112, -41.2));
-    cityWorldGroup.add(createFireHydrant(28, -41.2));
-    cityWorldGroup.add(createFireHydrant(74, -41.2));
-    cityWorldGroup.add(createFireHydrant(-28, 50.8));
-    cityWorldGroup.add(createFireHydrant(162, -41.2));
-    cityWorldGroup.add(createFireHydrant(212, 50.8));
+    // 7f. Cast-Iron Municipal Fire Hydrants cleanly on curb edge
+    cityWorldGroup.add(createFireHydrant(-28, -40.95));
+    cityWorldGroup.add(createFireHydrant(-74, -40.95));
+    cityWorldGroup.add(createFireHydrant(-112, -40.95));
+    cityWorldGroup.add(createFireHydrant(28, -40.95));
+    cityWorldGroup.add(createFireHydrant(74, -40.95));
+    cityWorldGroup.add(createFireHydrant(-28, 51.05));
+    cityWorldGroup.add(createFireHydrant(162, -40.95));
+    cityWorldGroup.add(createFireHydrant(212, 51.05));
 
-    // 7g. Street Electrical Utility Cabinets (Power Boxes)
-    cityWorldGroup.add(createPowerBox(-18, -41.4, 0));
-    cityWorldGroup.add(createPowerBox(-82, -41.4, 0));
-    cityWorldGroup.add(createPowerBox(18, -41.4, 0));
-    cityWorldGroup.add(createPowerBox(-18, 51.2, Math.PI));
-    cityWorldGroup.add(createPowerBox(164, 51.2, Math.PI));
+    // 7g. Street Electrical Utility Cabinets (Power Boxes) neatly against building edge
+    cityWorldGroup.add(createPowerBox(-18, -38.75, 0));
+    cityWorldGroup.add(createPowerBox(-82, -38.75, 0));
+    cityWorldGroup.add(createPowerBox(18, -38.75, 0));
+    cityWorldGroup.add(createPowerBox(-18, 53.1, Math.PI));
+    cityWorldGroup.add(createPowerBox(164, 53.1, Math.PI));
 
-    // 7h. Official Traffic Signs (50 km/h Speed Limit along avenues; roundabout signs sit on each arm)
-    cityWorldGroup.add(createTrafficSign(-20, -41.2, 0, 'speed50', textures));
-    cityWorldGroup.add(createTrafficSign(20, -41.2, 0, 'speed50', textures));
-    cityWorldGroup.add(createTrafficSign(150, -41.2, 0, 'speed50', textures));
-    cityWorldGroup.add(createTrafficSign(-150, -41.2, 0, 'speed50', textures));
+    // 7h. Official Traffic Signs (50 km/h Speed Limit along curb edge)
+    cityWorldGroup.add(createTrafficSign(-20, -40.95, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(20, -40.95, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(150, -40.95, 0, 'speed50', textures));
+    cityWorldGroup.add(createTrafficSign(-150, -40.95, 0, 'speed50', textures));
 
     // 7i. Cast-Iron City Sewer Manhole Covers embedded in straight Asphalt stretches (clear of roundabouts)
     cityWorldGroup.add(createManhole(-72, -46, textures));
@@ -859,26 +898,26 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     crane2.rotation.y = Math.PI;
     cityWorldGroup.add(crane2);
 
-    // Street Benches & Ribbed Trash Cans along avenues across all districts
-    cityWorldGroup.add(createStreetBench(-20, -40.2, 0));
-    cityWorldGroup.add(createTrashCan(-22.4, -40.2));
-    cityWorldGroup.add(createStreetBench(-62, -51.6, Math.PI));
-    cityWorldGroup.add(createTrashCan(-59.5, -51.6));
-    cityWorldGroup.add(createStreetBench(-160, -40.2, 0));
-    cityWorldGroup.add(createTrashCan(-162.5, -40.2));
-    cityWorldGroup.add(createStreetBench(22, -40.2, 0));
-    cityWorldGroup.add(createStreetBench(172, -40.2, 0));
-    cityWorldGroup.add(createStreetBench(172, 51.6, Math.PI));
-    cityWorldGroup.add(createTrashCan(174.5, 51.6));
+    // Street Benches & Ribbed Trash Cans tucked neatly against building edge (clear walking lane)
+    cityWorldGroup.add(createStreetBench(-20, -38.8, 0));
+    cityWorldGroup.add(createTrashCan(-22.4, -38.8));
+    cityWorldGroup.add(createStreetBench(-62, -53.0, Math.PI));
+    cityWorldGroup.add(createTrashCan(-59.5, -53.0));
+    cityWorldGroup.add(createStreetBench(-160, -38.8, 0));
+    cityWorldGroup.add(createTrashCan(-162.5, -38.8));
+    cityWorldGroup.add(createStreetBench(22, -38.8, 0));
+    cityWorldGroup.add(createStreetBench(172, -38.8, 0));
+    cityWorldGroup.add(createStreetBench(172, 53.0, Math.PI));
+    cityWorldGroup.add(createTrashCan(174.5, 53.0));
 
-    // Parked Civilian Sedans & Cartel Vehicles along straight curbs (well clear of roundabouts)
+    // Parked Civilian Sedans & Cartel Vehicles neatly along curb parking edges (well clear of roundabouts & sidewalks)
     cityWorldGroup.add(createParkedSedan(-72, -48.6, Math.PI / 2, '#1f2937', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(28, -42.6, -Math.PI / 2, '#7f1d1d', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(-38, 42.6, Math.PI / 2, '#334155', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(-210, -42.6, Math.PI / 2, '#166534', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(-210, 42.6, -Math.PI / 2, '#9a3412', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(180, -42.6, -Math.PI / 2, '#581c87', textures.contactShadow));
-    cityWorldGroup.add(createParkedSedan(218, 52.6, -Math.PI / 2, '#450a0a', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(28, -42.8, -Math.PI / 2, '#7f1d1d', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-38, 42.8, Math.PI / 2, '#334155', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-210, -42.8, Math.PI / 2, '#166534', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(-210, 42.8, -Math.PI / 2, '#9a3412', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(180, -42.8, -Math.PI / 2, '#581c87', textures.contactShadow));
+    cityWorldGroup.add(createParkedSedan(218, 48.6, -Math.PI / 2, '#450a0a', textures.contactShadow));
 
     for (const c of SHIPPING_CONTAINERS) {
       cityWorldGroup.add(createShippingContainer(c.x, c.z, c.rotY, c.color, textures.corrugated));
@@ -891,17 +930,17 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     const lampBulbs: THREE.MeshStandardMaterial[] = [];
     const lampHalos: THREE.SpriteMaterial[] = [];
     const lampCoords: [number, number][] = [
-      [-7, -20], [7, -20], [-7, 20], [7, 20],
-      [-7, -75], [7, -75], [-7, 75], [7, 75],
-      [-7, -140], [7, -140], [-7, 140], [7, 140],
-      [-7, -210], [7, -210], [-7, 210], [7, 210],
-      [-26, -41.5], [-66, -41.5], [-84, -41.5], [-118, -41.5],
-      [-40, 52], [40, 52], [86, -52], [86, 52],
-      [-154, -41.5], [-212, -41.5], [-252, -41.5],
-      [-154, 52], [-210, 52], [-252, 52],
-      [154, -41.5], [210, -41.5], [252, -41.5],
-      [154, 52], [212, 52], [252, 52],
-      [-96, -158], [96, -158], [-96, 158], [96, 158],
+      [-7.0, -20], [7.0, -20], [-7.0, 20], [7.0, 20],
+      [-7.0, -75], [7.0, -75], [-7.0, 75], [7.0, 75],
+      [-7.0, -140], [7.0, -140], [-7.0, 140], [7.0, 140],
+      [-7.0, -210], [7.0, -210], [-7.0, 210], [7.0, 210],
+      [-26, -40.95], [-66, -40.95], [-84, -40.95], [-118, -40.95],
+      [-40, 51.05], [40, 51.05], [86, -51.05], [86, 51.05],
+      [-154, -40.95], [-212, -40.95], [-252, -40.95],
+      [-154, 51.05], [-210, 51.05], [-252, 51.05],
+      [154, -40.95], [210, -40.95], [252, -40.95],
+      [154, 51.05], [212, 51.05], [252, 51.05],
+      [-90.95, -158], [90.95, -158], [-90.95, 158], [90.95, 158],
     ];
     for (const rb of ROUNDABOUTS) {
       const diag = (rb.curbOuterRadius + 1.35) * 0.7071;
@@ -1265,33 +1304,40 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       toP2: boolean;
       x: number;
       z: number;
+      y: number;
       speed: number;
       walkPhase: number;
     }
-    const pedSpecs: { x1: number; z1: number; x2: number; z2: number; shirt: string; pants: string; hair: string }[] = [
-      { x1: -12, z1: -39.5, x2: -32, z2: -39.5, shirt: '#ef4444', pants: '#1e293b', hair: '#451a03' },
-      { x1: -60, z1: -39.5, x2: -82, z2: -39.5, shirt: '#06b6d4', pants: '#1e293b', hair: '#27272a' },
-      { x1: -80, z1: -52.5, x2: -60, z2: -52.5, shirt: '#0ea5e9', pants: '#334155', hair: '#09090b' },
-      { x1: -32, z1: -52.5, x2: -14, z2: -52.5, shirt: '#84cc16', pants: '#1e293b', hair: '#451a03' },
-      { x1: 14, z1: -39.5, x2: 32, z2: -39.5, shirt: '#f59e0b', pants: '#0f172a', hair: '#78350f' },
-      { x1: 60, z1: -39.5, x2: 88, z2: -39.5, shirt: '#ec4899', pants: '#1e293b', hair: '#09090b' },
-      { x1: 88, z1: -52.5, x2: 60, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#27272a' },
-      { x1: 32, z1: -52.5, x2: 14, z2: -52.5, shirt: '#f97316', pants: '#0f172a', hair: '#78350f' },
-      { x1: -156, z1: -39.5, x2: -175, z2: -39.5, shirt: '#ec4899', pants: '#312e81', hair: '#713f12' },
-      { x1: -205, z1: -39.5, x2: -228, z2: -39.5, shirt: '#0ea5e9', pants: '#18181b', hair: '#09090b' },
-      { x1: -228, z1: -52.5, x2: -205, z2: -52.5, shirt: '#8b5cf6', pants: '#18181b', hair: '#09090b' },
-      { x1: -175, z1: -52.5, x2: -156, z2: -52.5, shirt: '#10b981', pants: '#1e293b', hair: '#451a03' },
-      { x1: -156, z1: 39.5, x2: -225, z2: 39.5, shirt: '#f97316', pants: '#1e293b', hair: '#451a03' },
-      { x1: -14, z1: 39.5, x2: -82, z2: 39.5, shirt: '#14b8a6', pants: '#0f172a', hair: '#1c1917' },
-      { x1: 156, z1: -39.5, x2: 234, z2: -39.5, shirt: '#eab308', pants: '#1e293b', hair: '#3f2d21' },
-      { x1: 234, z1: 39.5, x2: 205, z2: 39.5, shirt: '#f43f5e', pants: '#18181b', hair: '#09090b' },
-      { x1: 175, z1: 39.5, x2: 156, z2: 39.5, shirt: '#a855f7', pants: '#0f172a', hair: '#27272a' },
-      { x1: -6.8, z1: -18, x2: -6.8, z2: 36, shirt: '#3b82f6', pants: '#1e293b', hair: '#78350f' },
-      { x1: 6.8, z1: 36, x2: 6.8, z2: -36, shirt: '#22c55e', pants: '#0f172a', hair: '#27272a' },
-      { x1: -206, z1: -92, x2: -174, z2: -92, shirt: '#fb7185', pants: '#334155', hair: '#451a03' },
-      { x1: -174, z1: -116, x2: -206, z2: -116, shirt: '#38bdf8', pants: '#1e293b', hair: '#78350f' },
-      { x1: -60, z1: 52.5, x2: 60, z2: 52.5, shirt: '#c084fc', pants: '#18181b', hair: '#09090b' },
-      { x1: 6.8, z1: -62, x2: 6.8, z2: -124, shirt: '#fbbf24', pants: '#0f172a', hair: '#27272a' },
+    const pedSpecs: { x1: number; z1: number; x2: number; z2: number; y?: number; shirt: string; pants: string; hair: string }[] = [
+      { x1: -12, z1: -39.6, x2: -32, z2: -39.6, y: 0.06, shirt: '#ef4444', pants: '#1e293b', hair: '#451a03' },
+      { x1: -60, z1: -39.6, x2: -82, z2: -39.6, y: 0.06, shirt: '#06b6d4', pants: '#1e293b', hair: '#27272a' },
+      { x1: -80, z1: -52.2, x2: -60, z2: -52.2, y: 0.06, shirt: '#0ea5e9', pants: '#334155', hair: '#09090b' },
+      { x1: -32, z1: -52.2, x2: -14, z2: -52.2, y: 0.06, shirt: '#84cc16', pants: '#1e293b', hair: '#451a03' },
+      { x1: 14, z1: -39.6, x2: 32, z2: -39.6, y: 0.06, shirt: '#f59e0b', pants: '#0f172a', hair: '#78350f' },
+      { x1: 60, z1: -39.6, x2: 88, z2: -39.6, y: 0.06, shirt: '#ec4899', pants: '#1e293b', hair: '#09090b' },
+      { x1: 88, z1: -52.2, x2: 60, z2: -52.2, y: 0.06, shirt: '#10b981', pants: '#1e293b', hair: '#27272a' },
+      { x1: 32, z1: -52.2, x2: 14, z2: -52.2, y: 0.06, shirt: '#f97316', pants: '#0f172a', hair: '#78350f' },
+      { x1: -156, z1: -39.6, x2: -175, z2: -39.6, y: 0.06, shirt: '#ec4899', pants: '#312e81', hair: '#713f12' },
+      { x1: -205, z1: -39.6, x2: -228, z2: -39.6, y: 0.06, shirt: '#0ea5e9', pants: '#18181b', hair: '#09090b' },
+      { x1: -228, z1: -52.2, x2: -205, z2: -52.2, y: 0.06, shirt: '#8b5cf6', pants: '#18181b', hair: '#09090b' },
+      { x1: -175, z1: -52.2, x2: -156, z2: -52.2, y: 0.06, shirt: '#10b981', pants: '#1e293b', hair: '#451a03' },
+      { x1: -156, z1: 39.6, x2: -182, z2: 39.6, y: 0.06, shirt: '#f97316', pants: '#1e293b', hair: '#451a03' },
+      { x1: -198, z1: 39.6, x2: -228, z2: 39.6, y: 0.06, shirt: '#eab308', pants: '#1e293b', hair: '#451a03' },
+      { x1: -14, z1: 39.6, x2: -38, z2: 39.6, y: 0.06, shirt: '#14b8a6', pants: '#0f172a', hair: '#1c1917' },
+      { x1: -54, z1: 39.6, x2: -84, z2: 39.6, y: 0.06, shirt: '#38bdf8', pants: '#0f172a', hair: '#1c1917' },
+      { x1: 156, z1: -39.6, x2: 182, z2: -39.6, y: 0.06, shirt: '#eab308', pants: '#1e293b', hair: '#3f2d21' },
+      { x1: 198, z1: -39.6, x2: 230, z2: -39.6, y: 0.06, shirt: '#f59e0b', pants: '#1e293b', hair: '#3f2d21' },
+      { x1: 230, z1: 39.6, x2: 205, z2: 39.6, y: 0.06, shirt: '#f43f5e', pants: '#18181b', hair: '#09090b' },
+      { x1: 175, z1: 39.6, x2: 156, z2: 39.6, y: 0.06, shirt: '#a855f7', pants: '#0f172a', hair: '#27272a' },
+      { x1: -8.2, z1: -12, x2: -8.2, z2: -38, y: 0.06, shirt: '#3b82f6', pants: '#1e293b', hair: '#78350f' },
+      { x1: -8.2, z1: 12, x2: -8.2, z2: 38, y: 0.06, shirt: '#6366f1', pants: '#1e293b', hair: '#27272a' },
+      { x1: 8.2, z1: 38, x2: 8.2, z2: 12, y: 0.06, shirt: '#22c55e', pants: '#0f172a', hair: '#27272a' },
+      { x1: 8.2, z1: -12, x2: 8.2, z2: -38, y: 0.06, shirt: '#10b981', pants: '#0f172a', hair: '#451a03' },
+      { x1: -206, z1: -92, x2: -174, z2: -92, y: 0, shirt: '#fb7185', pants: '#334155', hair: '#451a03' },
+      { x1: -174, z1: -116, x2: -206, z2: -116, y: 0, shirt: '#38bdf8', pants: '#1e293b', hair: '#78350f' },
+      { x1: -38, z1: 52.2, x2: -12, z2: 52.2, y: 0.06, shirt: '#c084fc', pants: '#18181b', hair: '#09090b' },
+      { x1: 12, z1: 52.2, x2: 38, z2: 52.2, y: 0.06, shirt: '#f472b6', pants: '#18181b', hair: '#451a03' },
+      { x1: 8.2, z1: -56, x2: 8.2, z2: -94, y: 0.06, shirt: '#fbbf24', pants: '#0f172a', hair: '#27272a' },
     ];
     const ambientPeds: AmbientPed[] = pedSpecs.map((sp, i) => {
       const rig = createCharacterRig({
@@ -1303,7 +1349,8 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
       const t = (i * 0.27) % 1;
       const sx = THREE.MathUtils.lerp(sp.x1, sp.x2, t);
       const sz = THREE.MathUtils.lerp(sp.z1, sp.z2, t);
-      rig.group.position.set(sx, 0, sz);
+      const sy = sp.y ?? 0;
+      rig.group.position.set(sx, sy, sz);
       cityWorldGroup.add(rig.group);
       return {
         rig,
@@ -1312,6 +1359,7 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         toP2: i % 2 === 0,
         x: sx,
         z: sz,
+        y: sy,
         speed: 1.85 + (i % 4) * 0.25,
         walkPhase: Math.random() * Math.PI * 2,
       };
@@ -3053,14 +3101,15 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
         if (dist < 1.2) {
           ped.toP2 = !ped.toP2;
         } else {
-          const pedRes = resolveRoundaboutObstacleCollisions(
+          const pedRb = resolveRoundaboutObstacleCollisions(
             ped.x + (dx / dist) * ped.speed * dt,
             ped.z + (dz / dist) * ped.speed * dt,
             0.4
           );
+          const pedRes = resolveCircleCollisions(pedRb.x, pedRb.z, 0.4);
           ped.x = pedRes.x;
           ped.z = pedRes.z;
-          ped.rig.group.position.set(ped.x, 0, ped.z);
+          ped.rig.group.position.set(ped.x, ped.y, ped.z);
           ped.rig.group.rotation.y = Math.atan2(dx, dz);
           ped.walkPhase += dt * 6.5;
           animateCharacterLimbs(ped.rig, 0.72, ped.walkPhase);
@@ -4012,5 +4061,5 @@ export const GameWorldCanvas: React.FC<GameWorldCanvasProps> = ({
     };
   }, [gameStateRef, teleportTargetRef]);
 
-  return <div ref={mountRef} className="h-full w-full touch-none select-none cursor-crosshair" />;
+  return <div ref={mountRef} data-testid="game-world-canvas" className="h-full w-full touch-none select-none cursor-crosshair" />;
 };

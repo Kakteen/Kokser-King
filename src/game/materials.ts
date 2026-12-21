@@ -875,30 +875,51 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   rbCtx.arc(512, 512, 374, 0, Math.PI * 2);
   rbCtx.stroke();
   rbCtx.restore();
-  // Outer roadway dashed yield guide only across the 4 cardinal mouths + solid diagonal edge
+  // Outer roadway dashed yield guide + shark-teeth (Haifischzähne) across the 4 cardinal mouths
+  const rbFlareAlpha = 0.48;
   for (let q = 0; q < 4; q++) {
     const baseAngle = q * (Math.PI / 2);
-    // Solid white outer edge along the 4 curved sidewalk corners
+    // Solid white outer edge along the 4 curved sidewalk corners (aligned with ROUNDABOUT_FLARE_ALPHA)
     rbCtx.strokeStyle = '#0b0b12';
     rbCtx.lineWidth = 18;
     rbCtx.beginPath();
-    rbCtx.arc(512, 512, 498, baseAngle + 0.39, baseAngle + Math.PI / 2 - 0.39);
+    rbCtx.arc(512, 512, 498, baseAngle + rbFlareAlpha, baseAngle + Math.PI / 2 - rbFlareAlpha);
     rbCtx.stroke();
     rbCtx.strokeStyle = '#f8fafc';
     rbCtx.lineWidth = 10;
     rbCtx.beginPath();
-    rbCtx.arc(512, 512, 498, baseAngle + 0.39, baseAngle + Math.PI / 2 - 0.39);
+    rbCtx.arc(512, 512, 498, baseAngle + rbFlareAlpha, baseAngle + Math.PI / 2 - rbFlareAlpha);
     rbCtx.stroke();
 
-    // Dashed white yield line across the incoming half of each road mouth
+    // Dashed white yield line + crisp shark-teeth triangles across the incoming half of each road mouth
     rbCtx.save();
     rbCtx.setLineDash([16, 14]);
     rbCtx.strokeStyle = '#fefce8';
     rbCtx.lineWidth = 10;
     rbCtx.beginPath();
-    rbCtx.arc(512, 512, 495, baseAngle - 0.36, baseAngle - 0.04);
+    rbCtx.arc(512, 512, 492, baseAngle - (rbFlareAlpha - 0.04), baseAngle - 0.05);
     rbCtx.stroke();
     rbCtx.restore();
+
+    for (let t = 0; t < 4; t++) {
+      const ta = baseAngle - (rbFlareAlpha - 0.08) + t * 0.095;
+      const tipR = 468;
+      const baseR = 490;
+      rbCtx.fillStyle = '#0b0b12';
+      rbCtx.beginPath();
+      rbCtx.moveTo(512 + Math.cos(ta) * tipR, 512 + Math.sin(ta) * tipR);
+      rbCtx.lineTo(512 + Math.cos(ta - 0.028) * baseR, 512 + Math.sin(ta - 0.028) * baseR);
+      rbCtx.lineTo(512 + Math.cos(ta + 0.028) * baseR, 512 + Math.sin(ta + 0.028) * baseR);
+      rbCtx.closePath();
+      rbCtx.fill();
+      rbCtx.fillStyle = '#fefce8';
+      rbCtx.beginPath();
+      rbCtx.moveTo(512 + Math.cos(ta) * (tipR + 4), 512 + Math.sin(ta) * (tipR + 4));
+      rbCtx.lineTo(512 + Math.cos(ta - 0.022) * (baseR - 2), 512 + Math.sin(ta - 0.022) * (baseR - 2));
+      rbCtx.lineTo(512 + Math.cos(ta + 0.022) * (baseR - 2), 512 + Math.sin(ta + 0.022) * (baseR - 2));
+      rbCtx.closePath();
+      rbCtx.fill();
+    }
 
     // Curved Counter-Clockwise directional circulation arrow at r = 374px
     const aMid = baseAngle + Math.PI / 4;

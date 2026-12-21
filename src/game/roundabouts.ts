@@ -33,6 +33,13 @@ export interface RoundaboutDef {
   monument: RoundaboutMonument;
 }
 
+/**
+ * Authoritative angular half-width (radians) where each cardinal straight road arm
+ * flares smoothly into the circular roundabout ring. Guarantees roadOuterRadius * sin(alpha)
+ * exceeds the 4.5m straight road half-width on every roundabout (zero pinch or gap).
+ */
+export const ROUNDABOUT_FLARE_ALPHA = 0.48;
+
 export const ROUNDABOUTS: RoundaboutDef[] = [
   {
     id: 'rb_dt',
